@@ -1,0 +1,8 @@
+{
+  "name": "趕路拍檔 · Rush Buddy",
+  "short_name": "趕路拍檔",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0B1120",
+  "theme_color": "#0B1120"
+}
