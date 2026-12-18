@@ -31,12 +31,17 @@ const ICO = {
   grip: svg('<circle cx="9" cy="6" r="1.2"/><circle cx="15" cy="6" r="1.2"/><circle cx="9" cy="12" r="1.2"/><circle cx="15" cy="12" r="1.2"/><circle cx="9" cy="18" r="1.2"/><circle cx="15" cy="18" r="1.2"/>'),
   save: svg('<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>'),
   edit: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>'),
+  pin: svg('<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>'),
+  undo: svg('<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>'),
 };
 
 /* ---------- 預設資料 ---------- */
 const DEFAULT_SETTINGS = {
   dest: '公司', arrive: '09:00', snooze: 10, useCustomTotal: false, customTotal: 45,
   importance: 'normal', tolerance: 10, roast: 1, rain: false, voice: true, onboarded: false, activePlanId: 'p_work',
+  homeLoc: { name: '屋企', address: '', lat: null, lng: null },
+  destLoc: { name: '公司', address: '', lat: null, lng: null },
+  gpsAuto: true, homeRadius: 150, destRadius: 120,
 };
 const QUICK_ITEMS = [
   { name: '洗頭吹頭', est: 12, cat: 'shrink', fast: 6 },
@@ -133,31 +138,282 @@ function migrateRoutes(arr) {
   });
 }
 
-/* ---------- 狀態 ---------- */
+/* ---------- 狀態與版本遷移 ---------- */
+const SCHEMA_VERSION = 2;
 const clone = x => JSON.parse(JSON.stringify(x));
-let S = { ...DEFAULT_SETTINGS, ...LS.get('settings', {}) };
-let STEPS = LS.get('steps', DEFAULT_STEPS);
-let ROUTES = migrateRoutes(LS.get('routes', DEFAULT_ROUTES));
-let PLANS = LS.get('plans', null);
-if (!Array.isArray(PLANS) || !PLANS.length) {
-  PLANS = [{
-    id: 'p_work', name: '💼 返工（平日）',
-    dest: S.dest, arrive: S.arrive, snooze: S.snooze, importance: S.importance,
-    tolerance: S.tolerance, rain: S.rain, useCustomTotal: S.useCustomTotal, customTotal: S.customTotal,
-    steps: clone(STEPS), routes: clone(ROUTES),
-  }];
-  S.activePlanId = 'p_work';
+function normalizeSettings(raw) {
+  const merged = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
+  merged.homeLoc = { name: '屋企', address: '', lat: null, lng: null, ...(merged.homeLoc || {}) };
+  merged.destLoc = { name: merged.dest || '公司', address: '', lat: null, lng: null, ...(merged.destLoc || {}) };
+  return merged;
 }
-let RECORDS = LS.get('records', []);
-let LOGS = LS.get('logs', []);
+function normalizePlans(rawPlans, fallbackSettings, fallbackSteps, fallbackRoutes) {
+  if (Array.isArray(rawPlans) && rawPlans.length) {
+    return rawPlans.map(pl => ({
+      ...pl,
+      homeLoc: { name: '屋企', address: '', lat: null, lng: null, ...(pl.homeLoc || fallbackSettings.homeLoc || {}) },
+      destLoc: { name: pl.dest || '公司', address: '', lat: null, lng: null, ...(pl.destLoc || fallbackSettings.destLoc || {}) },
+      gpsAuto: pl.gpsAuto !== undefined ? !!pl.gpsAuto : true,
+      homeRadius: Number(pl.homeRadius || 150),
+      destRadius: Number(pl.destRadius || 120),
+      steps: Array.isArray(pl.steps) && pl.steps.length ? pl.steps : clone(fallbackSteps),
+      routes: migrateRoutes(pl.routes || fallbackRoutes),
+    }));
+  }
+  return [{
+    id: 'p_work', name: '💼 返工（平日）',
+    dest: fallbackSettings.dest, arrive: fallbackSettings.arrive, snooze: fallbackSettings.snooze, importance: fallbackSettings.importance,
+    tolerance: fallbackSettings.tolerance, rain: fallbackSettings.rain, useCustomTotal: fallbackSettings.useCustomTotal, customTotal: fallbackSettings.customTotal,
+    homeLoc: clone(fallbackSettings.homeLoc), destLoc: clone(fallbackSettings.destLoc), gpsAuto: fallbackSettings.gpsAuto, homeRadius: fallbackSettings.homeRadius, destRadius: fallbackSettings.destRadius,
+    steps: clone(fallbackSteps), routes: clone(fallbackRoutes),
+  }];
+}
+function mergeRecords(a, b) {
+  const seen = new Set();
+  const out = [];
+  for (const r of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
+    if (!r || !r.d || !r.name) continue;
+    const key = `${r.d}|${r.stepId || ''}|${r.name}|${Math.round(Number(r.min || 0) * 10)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(r);
+  }
+  return out.sort((x, y) => String(x.d).localeCompare(String(y.d))).slice(-2000);
+}
+function mergeLogs(a, b) {
+  const seen = new Set();
+  const out = [];
+  for (const l of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
+    if (!l || !l.d) continue;
+    const key = `${l.d}|${l.target || ''}|${Math.round(Number(l.arr || 0) * 10)}|${l.route || ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(l);
+  }
+  return out.sort((x, y) => String(x.d).localeCompare(String(y.d))).slice(-1000);
+}
+
+let S = normalizeSettings(LS.get('settings', {}));
+let STEPS = LS.get('steps', DEFAULT_STEPS);
+if (!Array.isArray(STEPS) || !STEPS.length) STEPS = clone(DEFAULT_STEPS);
+let ROUTES = migrateRoutes(LS.get('routes', DEFAULT_ROUTES));
+let PLANS = normalizePlans(LS.get('plans', null), S, STEPS, ROUTES);
+if (!PLANS.some(x => x.id === S.activePlanId)) S.activePlanId = PLANS[0].id;
+let RECORDS = Array.isArray(LS.get('records', [])) ? LS.get('records', []) : [];
+let LOGS = Array.isArray(LS.get('logs', [])) ? LS.get('logs', []) : [];
 let SESSION = LS.get('session', null);
 let ALARM = LS.get('alarm', { on: false, fired: '', snoozeUntil: 0 });
+let LOCAL_UPDATED_AT = Number(LS.get('localUpdatedAt', 0)) || 0;
 let tab = 'today';
 let wizStep = S.onboarded ? 0 : 1; // 1..4 = 問答模式, 0 = 關閉
 let quickOpen = false;
 let prepAddOpen = false;
+let prepForgotOpen = false;
+let manualArriveOpen = false;
+let manualArriveVal = '';
+let agoHr = 0;
+let agoMin = 5;
 let wakeLock = null;
-const saveAll = () => { LS.set('settings', S); LS.set('steps', STEPS); LS.set('routes', ROUTES); LS.set('plans', PLANS); LS.set('records', RECORDS); LS.set('logs', LOGS); LS.set('session', SESSION); LS.set('alarm', ALARM); };
+const GPS = { active: false, watchId: null, pos: null, error: '', mapsError: '', awayCount: 0, nearHomeSeen: false, busyLoc: '' };
+const AC = { field: null, items: [], token: '', timer: null, failedKey: '', lastQuery: '' };
+const CLOUD = { user: null, status: 'signed_out', detail: '', openInBrowserUrl: '', timer: null, lastCloudTs: 0 };
+
+function writeLocalOnly(ts) {
+  LOCAL_UPDATED_AT = ts || Date.now();
+  LS.set('schemaVersion', SCHEMA_VERSION);
+  LS.set('localUpdatedAt', LOCAL_UPDATED_AT);
+  LS.set('settings', S);
+  LS.set('steps', STEPS);
+  LS.set('routes', ROUTES);
+  LS.set('plans', PLANS);
+  LS.set('records', RECORDS);
+  LS.set('logs', LOGS);
+  LS.set('session', SESSION);
+  LS.set('alarm', ALARM);
+}
+function getFullSnapshot() {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    clientUpdatedAt: LOCAL_UPDATED_AT || Date.now(),
+    settings: S,
+    steps: STEPS,
+    routes: ROUTES,
+    plans: PLANS,
+    records: RECORDS,
+    logs: LOGS,
+    session: SESSION,
+    alarm: ALARM,
+  };
+}
+function scheduleCloudSave(immediate = false) {
+  if (!CLOUD.user || !window.RushCloud) return;
+  clearTimeout(CLOUD.timer);
+  const run = () => {
+    window.RushCloud.saveState(getFullSnapshot()).catch(() => { /* surfaced via status */ });
+  };
+  if (immediate) run();
+  else CLOUD.timer = setTimeout(run, 650);
+}
+const saveAll = () => {
+  writeLocalOnly(Date.now());
+  scheduleCloudSave(false);
+};
+
+function safeJsonParse(str, fallback) {
+  if (typeof str !== 'string') return fallback;
+  try { return JSON.parse(str); } catch { return fallback; }
+}
+function hasMeaningfulLocalData() {
+  return LOCAL_UPDATED_AT > 0 || RECORDS.length > 0 || LOGS.length > 0 || S.onboarded;
+}
+function applyIncomingState(snapObj, { mergeHistory = true } = {}) {
+  const nextS = normalizeSettings(snapObj.settings);
+  const nextSteps = Array.isArray(snapObj.steps) && snapObj.steps.length ? snapObj.steps : clone(DEFAULT_STEPS);
+  const nextRoutes = migrateRoutes(snapObj.routes || DEFAULT_ROUTES);
+  const nextPlans = normalizePlans(snapObj.plans, nextS, nextSteps, nextRoutes);
+  if (!nextPlans.some(x => x.id === nextS.activePlanId)) nextS.activePlanId = nextPlans[0].id;
+  const nextRecords = mergeHistory ? mergeRecords(RECORDS, snapObj.records) : (Array.isArray(snapObj.records) ? snapObj.records : []);
+  const nextLogs = mergeHistory ? mergeLogs(LOGS, snapObj.logs) : (Array.isArray(snapObj.logs) ? snapObj.logs : []);
+  S = nextS;
+  STEPS = nextSteps;
+  ROUTES = nextRoutes;
+  PLANS = nextPlans;
+  RECORDS = nextRecords;
+  LOGS = nextLogs;
+  SESSION = snapObj.session ?? null;
+  ALARM = snapObj.alarm || { on: false, fired: '', snoozeUntil: 0 };
+  if (S.onboarded) wizStep = 0;
+  writeLocalOnly(Math.max(LOCAL_UPDATED_AT, Number(snapObj.clientUpdatedAt) || Date.now()));
+  syncWakeLock();
+}
+function handleCloudSnapshot(docData, isInitial) {
+  if (!docData) {
+    // 雲端仲未有紀錄：自動將本機（例如 Safari 已有紀錄）上傳到雲端
+    if (hasMeaningfulLocalData() || isInitial) {
+      writeLocalOnly(LOCAL_UPDATED_AT || Date.now());
+      scheduleCloudSave(true);
+      if (isInitial) toast('已將本機紀錄上傳至雲端 ☁️');
+    }
+    return;
+  }
+  const cloudTs = Number(docData.clientUpdatedAt || 0);
+  if (!isInitial && cloudTs <= CLOUD.lastCloudTs) return;
+  CLOUD.lastCloudTs = Math.max(CLOUD.lastCloudTs, cloudTs);
+
+  const parsed = {
+    schemaVersion: Number(docData.schemaVersion || 1),
+    clientUpdatedAt: cloudTs,
+    settings: safeJsonParse(docData.settingsJson, {}),
+    steps: safeJsonParse(docData.stepsJson, DEFAULT_STEPS),
+    routes: safeJsonParse(docData.routesJson, DEFAULT_ROUTES),
+    plans: safeJsonParse(docData.plansJson, null),
+    records: safeJsonParse(docData.recordsJson, []),
+    logs: safeJsonParse(docData.logsJson, []),
+    session: safeJsonParse(docData.sessionJson, null),
+    alarm: safeJsonParse(docData.alarmJson, { on: false, fired: '', snoozeUntil: 0 }),
+  };
+
+  if (!hasMeaningfulLocalData() || cloudTs >= LOCAL_UPDATED_AT) {
+    const prevCount = RECORDS.length + LOGS.length;
+    applyIncomingState(parsed, { mergeHistory: true });
+    // 如果合併後本機有額外舊紀錄，回寫返去雲端
+    if (RECORDS.length + LOGS.length > (parsed.records.length + parsed.logs.length)) {
+      scheduleCloudSave(true);
+    }
+    render();
+    if (isInitial) toast(prevCount ? '已合併並同步雲端紀錄 ☁️' : '已載入雲端紀錄 ☁️');
+  } else if (isInitial && LOCAL_UPDATED_AT > cloudTs) {
+    // 本機比雲端新（例如搭車離線改過）：先合併時間紀錄再推送上去
+    RECORDS = mergeRecords(RECORDS, parsed.records);
+    LOGS = mergeLogs(LOGS, parsed.logs);
+    writeLocalOnly(Date.now());
+    scheduleCloudSave(true);
+    render();
+    toast('已將本機最新紀錄同步至雲端 ☁️');
+  }
+}
+function renderCloudBar() {
+  const el = $('#cloudSyncBar');
+  if (!el) return;
+  const fallbackHtml = CLOUD.openInBrowserUrl
+    ? `<div class="cloud-fallback" role="alert"><span>${esc(CLOUD.detail)}</span><a href="${esc(CLOUD.openInBrowserUrl)}" target="_blank" rel="noopener noreferrer">喺瀏覽器開啟登入（Open in Browser to Sign In）↗</a></div>`
+    : (CLOUD.status === 'error' && CLOUD.detail ? `<div class="cloud-fallback" role="alert">${esc(CLOUD.detail)}</div>` : '');
+  if (CLOUD.user) {
+    const label = CLOUD.user.displayName || CLOUD.user.email || 'Google 帳戶';
+    const dotCls = CLOUD.status === 'error' ? 'error' : CLOUD.status === 'syncing' ? 'syncing' : 'synced';
+    const statusText = CLOUD.status === 'syncing' ? '同步中…' : CLOUD.status === 'offline' ? '離線快取中' : CLOUD.status === 'error' ? '同步異常' : '雲端同步中';
+    el.innerHTML = `
+      <span class="cloud-status"><span class="cloud-dot ${dotCls}"></span><strong>${esc(label)}</strong><span>· ${statusText}</span></span>
+      <span class="cloud-actions">
+        <button type="button" class="btn small ghost" data-act="cloudSyncNow">同步</button>
+        <button type="button" class="btn small ghost" data-act="cloudSignOut">登出</button>
+      </span>
+      ${fallbackHtml}`;
+  } else {
+    el.innerHTML = `
+      <span class="cloud-status"><span class="cloud-dot"></span><span>本機模式（登入以同步 Safari 與主畫面）</span></span>
+      <span class="cloud-actions">
+        <button type="button" class="btn small accent" data-act="cloudSignIn">Google 登入同步</button>
+      </span>
+      ${fallbackHtml}`;
+  }
+}
+function initCloudSync() {
+  renderCloudBar();
+  if (!window.RushCloud || typeof window.RushCloud.init !== 'function') return;
+  window.RushCloud.init({
+    onUserChange(u) {
+      CLOUD.user = u;
+      CLOUD.openInBrowserUrl = '';
+      renderCloudBar();
+      if (tab === 'settings') renderSettings();
+    },
+    onCloudSnapshot(docData, isInitial) {
+      handleCloudSnapshot(docData, isInitial);
+    },
+    onSyncStatus(st) {
+      CLOUD.status = st.status || 'signed_out';
+      CLOUD.detail = st.detail || '';
+      CLOUD.openInBrowserUrl = st.openInBrowserUrl || '';
+      renderCloudBar();
+    },
+  });
+}
+function exportBackupFile() {
+  const data = JSON.stringify(getFullSnapshot(), null, 2);
+  const blob = new Blob([data], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `rush-buddy-backup-${today()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast('已下載備份檔案 ✓');
+}
+async function copyBackupJson() {
+  const data = JSON.stringify(getFullSnapshot());
+  try {
+    await navigator.clipboard.writeText(data);
+    toast('已複製備份碼，去主畫面 App 貼上即可還原 ✓');
+  } catch {
+    const ta = $('#backupInput');
+    if (ta) { ta.value = data; ta.select(); }
+    toast('已顯示備份碼喺下面輸入框，請長按全選複製');
+  }
+}
+function importBackupJson(rawText) {
+  const txt = String(rawText || '').trim();
+  if (!txt) return toast('請先貼上備份碼或選擇備份檔');
+  let obj;
+  try { obj = JSON.parse(txt); } catch { return toast('備份格式唔正確（需要有效 JSON）'); }
+  if (!obj || typeof obj !== 'object' || (!obj.settings && !obj.steps && !obj.plans && !obj.records && !obj.logs)) {
+    return toast('呢段資料唔係 Rush Buddy 備份');
+  }
+  applyIncomingState(obj, { mergeHistory: true });
+  scheduleCloudSave(true);
+  render();
+  toast(`已成功匯入並合併紀錄（共 ${RECORDS.length} 條步驟紀錄、${LOGS.length} 條到達紀錄）✓`);
+}
 
 async function syncWakeLock() {
   const need = Boolean(SESSION && (SESSION.phase === 'prep' || SESSION.phase === 'rush'));
@@ -211,13 +467,22 @@ function snapshotPlan(id, name) {
     id, name,
     dest: S.dest, arrive: S.arrive, snooze: S.snooze, importance: S.importance,
     tolerance: S.tolerance, rain: S.rain, useCustomTotal: S.useCustomTotal, customTotal: S.customTotal,
+    homeLoc: clone(S.homeLoc), destLoc: clone(S.destLoc), gpsAuto: !!S.gpsAuto, homeRadius: Number(S.homeRadius || 150), destRadius: Number(S.destRadius || 120),
     steps: clone(STEPS), routes: clone(ROUTES),
   };
 }
 function loadPlan(id) {
   const pl = PLANS.find(x => x.id === id); if (!pl) return;
   S.activePlanId = pl.id;
-  Object.assign(S, { dest: pl.dest, arrive: pl.arrive, snooze: pl.snooze, importance: pl.importance, tolerance: pl.tolerance ?? 10, rain: !!pl.rain, useCustomTotal: !!pl.useCustomTotal, customTotal: pl.customTotal ?? 45 });
+  Object.assign(S, {
+    dest: pl.dest, arrive: pl.arrive, snooze: pl.snooze, importance: pl.importance,
+    tolerance: pl.tolerance ?? 10, rain: !!pl.rain, useCustomTotal: !!pl.useCustomTotal, customTotal: pl.customTotal ?? 45,
+    homeLoc: clone(pl.homeLoc || S.homeLoc),
+    destLoc: clone(pl.destLoc || { name: pl.dest || '', address: '', lat: null, lng: null }),
+    gpsAuto: pl.gpsAuto !== undefined ? !!pl.gpsAuto : true,
+    homeRadius: Number(pl.homeRadius || 150),
+    destRadius: Number(pl.destRadius || 120),
+  });
   STEPS = clone(pl.steps || DEFAULT_STEPS);
   ROUTES = migrateRoutes(clone(pl.routes || DEFAULT_ROUTES));
   saveAll(); render(); toast(`已切換至「${pl.name}」`);
@@ -388,9 +653,11 @@ function startSession() {
     date: today(), phase: 'prep', wakeAt: now, plannedWake: p ? p.getUp : now, plannedLeave: p ? p.leaveBy : now,
     idx: 0, stepStart: now, order: act.map(s => s.id), actual: {}, paused: {}, adhoc: {},
     planned: Object.fromEntries(act.map(s => [s.id, stepTime(s, 0) * scale])),
-    skipped: [], sig: '', banner: '', nags: {},
+    skipped: [], prepHistory: [], rushHistory: [], prepBeforeLeave: null, gpsLeftTriggered: false,
+    sig: '', banner: '', nags: {},
   };
   prepAddOpen = false;
+  manualArriveOpen = false;
   if (p && now - p.getUp > 1) SESSION.banner = `你遲咗 ${Math.round(now - p.getUp)} 分鐘起身，我已經自動幫你重排計劃`;
   stopAlarm(); saveAll(); syncWakeLock(); render();
 }
@@ -420,10 +687,29 @@ function insertPrepItem(name, est) {
   saveAll(); render();
   speak(`臨時加入${name}，即刻計時`);
 }
-function finishStep(skip) {
+function fmtAgoLabel(mins) {
+  const m = Math.max(0, Math.round(mins));
+  const h = Math.floor(m / 60), r = m % 60;
+  if (h && r) return `${h} 小時 ${r} 分鐘前`;
+  if (h) return `${h} 小時前`;
+  return `${r} 分鐘前`;
+}
+function finishStep(skip, agoMinutes = 0) {
   const now = nowMin(); const cur = remSteps()[0]; if (!cur) return;
+  const offset = Math.max(0, Number(agoMinutes) || 0);
+  const finishAt = now - offset;
+  SESSION.prepHistory = SESSION.prepHistory || [];
+  SESSION.prepHistory.push({
+    idx: SESSION.idx,
+    stepStart: SESSION.stepStart,
+    actual: clone(SESSION.actual),
+    paused: clone(SESSION.paused || {}),
+    skipped: clone(SESSION.skipped || []),
+    recordsLen: RECORDS.length,
+    banner: SESSION.banner || '',
+  });
   const prevPaused = (SESSION.paused && SESSION.paused[cur.id]) || 0;
-  const el = prevPaused + (now - SESSION.stepStart);
+  const el = Math.max(0.2, prevPaused + (finishAt - SESSION.stepStart));
   if (SESSION.paused) delete SESSION.paused[cur.id];
   if (!skip && el > 0.15) { SESSION.actual[cur.id] = el; RECORDS.push({ d: today(), stepId: cur.id, name: cur.name, min: el }); }
   else SESSION.skipped.push(cur.id);
@@ -433,24 +719,118 @@ function finishStep(skip) {
     const P = replan(now, rem, null);
     if (P && stepTime(rem[0], P.level) === 0) { SESSION.skipped.push(rem[0].id); SESSION.idx++; } else break;
   }
-  SESSION.stepStart = now; saveAll(); render();
+  SESSION.stepStart = finishAt;
+  prepForgotOpen = false;
+  if (offset > 0) {
+    SESSION.banner = `已補填「${cur.name}」於 ${fmtAgoLabel(offset)}（${fmt(finishAt)}）完成`;
+    toast(`已補填「${cur.name}」${fmtAgoLabel(offset)}完成 ✓`);
+  }
+  saveAll(); render();
 }
-function leaveHome() {
+function prevPrepStep() {
+  if (!SESSION || SESSION.phase !== 'prep' || !SESSION.prepHistory || !SESSION.prepHistory.length) return;
+  const snap = SESSION.prepHistory.pop();
+  if (typeof snap.recordsLen === 'number' && RECORDS.length > snap.recordsLen) {
+    RECORDS.length = snap.recordsLen;
+  }
+  SESSION.idx = snap.idx;
+  SESSION.stepStart = snap.stepStart;
+  SESSION.actual = snap.actual || {};
+  SESSION.paused = snap.paused || {};
+  SESSION.skipped = snap.skipped || [];
+  SESSION.banner = '已返回上一步（繼續計時）';
+  saveAll(); render();
+  toast('已返回上一步 ↩');
+}
+function leaveHome(opts = {}) {
   const now = nowMin();
   const P = replan(now, [], null);
+  const prepBeforeLeave = {
+    idx: SESSION.idx,
+    stepStart: SESSION.stepStart,
+    actual: clone(SESSION.actual || {}),
+    paused: clone(SESSION.paused || {}),
+    skipped: clone(SESSION.skipped || []),
+    prepHistory: clone(SESSION.prepHistory || []),
+    banner: SESSION.banner || '',
+  };
   remSteps().forEach(s => SESSION.skipped.push(s.id));
   const rt = P ? P.route : ROUTES[0];
   Object.assign(SESSION, {
     phase: 'rush', leftAt: now, routeId: rt.id, legIdx: 0, legStart: now, rushLegs: clone(rt.legs || []),
     sub: (rt.legs[0] && rt.legs[0].type === 'walk') ? 'walking' : 'waiting',
-    minDep: 0, extraWait: 0, missed: 0, totalWait: 0, switches: 0, lastStatus: '', banner: '', legLogs: [],
+    minDep: 0, extraWait: 0, missed: 0, totalWait: 0, switches: 0, lastStatus: '',
+    banner: opts.autoGps ? '📍 GPS 偵測到你已離開出發地，自動進入趕路模式！（如誤判可按「返回準備模式」）' : '',
+    legLogs: [], rushHistory: [], prepBeforeLeave,
+    gpsLeftTriggered: !!opts.autoGps || !!SESSION.gpsLeftTriggered,
   });
   prepAddOpen = false;
+  manualArriveOpen = false;
   saveAll(); syncWakeLock(); render();
+  if (opts.autoGps) speak('偵測到你已經出門，自動開始趕路模式');
+}
+function backToPrep() {
+  if (!SESSION || SESSION.phase !== 'rush' || !SESSION.prepBeforeLeave) return;
+  const snap = SESSION.prepBeforeLeave;
+  SESSION.phase = 'prep';
+  SESSION.idx = snap.idx;
+  SESSION.stepStart = snap.stepStart;
+  SESSION.actual = snap.actual || {};
+  SESSION.paused = snap.paused || {};
+  SESSION.skipped = snap.skipped || [];
+  SESSION.prepHistory = snap.prepHistory || [];
+  SESSION.banner = '已返回準備模式';
+  SESSION.prepBeforeLeave = null;
+  manualArriveOpen = false;
+  saveAll(); syncWakeLock(); render();
+  toast('已返回準備模式 ↩');
+}
+function pushRushHistory() {
+  SESSION.rushHistory = SESSION.rushHistory || [];
+  SESSION.rushHistory.push({
+    routeId: SESSION.routeId,
+    legIdx: SESSION.legIdx,
+    legStart: SESSION.legStart,
+    sub: SESSION.sub,
+    boardAt: SESSION.boardAt || 0,
+    totalWait: SESSION.totalWait || 0,
+    minDep: SESSION.minDep || 0,
+    extraWait: SESSION.extraWait || 0,
+    lastStatus: SESSION.lastStatus || '',
+    rushLegs: clone(SESSION.rushLegs || []),
+    legLogs: clone(SESSION.legLogs || []),
+    banner: SESSION.banner || '',
+  });
+}
+function prevRushLeg() {
+  if (!SESSION || SESSION.phase !== 'rush') return;
+  if (SESSION.rushHistory && SESSION.rushHistory.length) {
+    const snap = SESSION.rushHistory.pop();
+    Object.assign(SESSION, {
+      routeId: snap.routeId,
+      legIdx: snap.legIdx,
+      legStart: snap.legStart,
+      sub: snap.sub,
+      boardAt: snap.boardAt,
+      totalWait: snap.totalWait,
+      minDep: snap.minDep,
+      extraWait: snap.extraWait,
+      lastStatus: snap.lastStatus,
+      rushLegs: snap.rushLegs,
+      legLogs: snap.legLogs,
+      banner: '已返回上一程 ↩',
+    });
+    manualArriveOpen = false;
+    saveAll(); render();
+    toast('已返回上一程 ↩');
+  } else if (SESSION.prepBeforeLeave) {
+    backToPrep();
+  }
 }
 function insertTransferLeg() {
   if (!SESSION || SESSION.phase !== 'rush') return;
   const now = nowMin();
+  pushRushHistory();
   const legs = SESSION.rushLegs || [];
   const newLeg = { id: 'tr_' + uid(), type: 'transit', name: '轉車 / 突發等車', wait: 4, ride: 10 };
   legs.splice(SESSION.legIdx + 1, 0, newLeg);
@@ -462,23 +842,37 @@ function insertTransferLeg() {
   SESSION.banner = '已插入「轉車 / 突發等車」，開始精準計時';
   saveAll(); render();
 }
-function rushAction(a) {
+function rushAction(a, agoMinutes = 0) {
   const now = nowMin();
+  const offset = Math.max(0, Number(agoMinutes) || 0);
+  const actAt = now - offset;
   const rt = ROUTES.find(r => r.id === SESSION.routeId) || ROUTES[0];
   const legs = SESSION.rushLegs || rt.legs || [];
   const leg = legs[SESSION.legIdx];
-  if (!leg) return arrive();
+  if (!leg) return arrive(offset > 0 ? actAt : null);
   const m = legMetrics(leg);
   if (a === 'nextLeg') {
+    pushRushHistory();
     SESSION.legLogs = SESSION.legLogs || [];
-    SESSION.legLogs.push({ name: leg.name, min: now - SESSION.legStart });
-    if (SESSION.legIdx + 1 >= legs.length) return arrive();
-    SESSION.legIdx++; SESSION.legStart = now; SESSION.minDep = 0; SESSION.extraWait = 0; SESSION.lastStatus = '';
+    SESSION.legLogs.push({ name: leg.name, min: Math.max(0.2, actAt - SESSION.legStart) });
+    if (SESSION.legIdx + 1 >= legs.length) return arrive(offset > 0 ? actAt : null);
+    SESSION.legIdx++; SESSION.legStart = actAt; SESSION.minDep = 0; SESSION.extraWait = 0; SESSION.lastStatus = '';
     SESSION.sub = legs[SESSION.legIdx].type === 'walk' ? 'walking' : 'waiting';
+    if (offset > 0) {
+      SESSION.banner = `已補填「${leg.name}」於 ${fmtAgoLabel(offset)}（${fmt(actAt)}）完成`;
+      toast(`已補填「${leg.name}」${fmtAgoLabel(offset)}完成 ✓`);
+    }
+    manualArriveOpen = false;
   }
   if (a === 'board') {
-    SESSION.totalWait = (SESSION.totalWait || 0) + (now - SESSION.legStart);
-    SESSION.sub = 'riding'; SESSION.boardAt = now;
+    pushRushHistory();
+    SESSION.totalWait = (SESSION.totalWait || 0) + Math.max(0, actAt - SESSION.legStart);
+    SESSION.sub = 'riding'; SESSION.boardAt = actAt;
+    if (offset > 0) {
+      SESSION.banner = `已補填於 ${fmtAgoLabel(offset)}（${fmt(actAt)}）上車`;
+      toast(`已補填 ${fmtAgoLabel(offset)} 上車 ✓`);
+    }
+    manualArriveOpen = false;
   }
   if (a === 'missed') {
     SESSION.missed++;
@@ -488,12 +882,12 @@ function rushAction(a) {
     } else SESSION.extraWait += Math.max(m.wait / 2, 3);
     SESSION.banner = `上唔到車（第 ${SESSION.missed} 次），已經重新計`;
   }
-  if (a === 'arrive') return arrive();
+  if (a === 'arrive') return arrive(offset > 0 ? actAt : null);
   saveAll(); render();
 }
-function arrive() {
-  const now = nowMin();
-  const late = now - toMin(S.arrive);
+function arrive(customArrMin = null, opts = {}) {
+  const arrTime = Number.isFinite(customArrMin) ? customArrMin : nowMin();
+  const late = arrTime - toMin(S.arrive);
   const ok = late <= tolerance();
   const cands = [];
   cands.push({ k: 'wake', m: SESSION.wakeAt - SESSION.plannedWake });
@@ -503,11 +897,28 @@ function arrive() {
   cands.sort((a, b) => b.m - a.m);
   const cause = cands[0] && cands[0].m > 0.5 ? cands[0] : null;
   const rt = ROUTES.find(r => r.id === SESSION.routeId);
-  const log = { d: today(), target: S.arrive, arr: now, late, ok, cause, ext: false, importance: S.importance, route: rt ? rt.name : '', wait: SESSION.totalWait || 0, missed: SESSION.missed || 0, wakeLate: SESSION.wakeAt - SESSION.plannedWake };
+  const log = {
+    d: today(), target: S.arrive, arr: arrTime, late, ok, cause, ext: false,
+    importance: S.importance, route: rt ? rt.name : '', wait: SESSION.totalWait || 0,
+    missed: SESSION.missed || 0, wakeLate: SESSION.wakeAt - SESSION.plannedWake,
+    manualArr: Number.isFinite(customArrMin), autoGps: !!opts.autoGps,
+  };
   LOGS.push(log);
   SESSION.phase = 'done'; SESSION.logIdx = LOGS.length - 1;
+  manualArriveOpen = false;
   saveAll(); syncWakeLock(); render();
-  speak(resultMsg(log));
+  speak(opts.autoGps ? `GPS 偵測到你已到達目的地。${resultMsg(log)}` : resultMsg(log));
+}
+function updateDoneArrivalTime(newArrMin) {
+  if (!SESSION || SESSION.phase !== 'done' || !Number.isFinite(newArrMin)) return;
+  const log = LOGS[SESSION.logIdx];
+  if (!log) return;
+  log.arr = newArrMin;
+  log.late = newArrMin - toMin(log.target || S.arrive);
+  log.ok = log.late <= tolerance();
+  log.manualArr = true;
+  saveAll(); render();
+  toast(`已更新到達時間為 ${fmt(newArrMin)} ✓`);
 }
 function resultMsg(log) {
   if (log.late <= 0) return line('ontime');
@@ -515,6 +926,247 @@ function resultMsg(log) {
   if (log.ext) return EXTERNAL_LINE;
   const c = log.cause; if (!c) return line('wake', {}, 0);
   return line(c.k, { s: c.s || '', m: Math.max(1, Math.round(c.m)) });
+}
+
+/* ---------- GPS 定位、地理圍欄與 Google Maps 地點搜尋 ---------- */
+function haversineMeters(lat1, lng1, lat2, lng2) {
+  const R = 6371000;
+  const toRad = d => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+function fmtDist(m) {
+  if (!Number.isFinite(m)) return '--';
+  return m < 1000 ? `${Math.round(m)} 米` : `${(m / 1000).toFixed(2)} 公里`;
+}
+function handleGpsPosition(position) {
+  const { latitude: lat, longitude: lng, accuracy } = position.coords;
+  GPS.pos = { lat, lng, accuracy: Math.round(accuracy || 0), ts: Date.now() };
+  GPS.error = '';
+
+  const homeSet = S.homeLoc && Number.isFinite(S.homeLoc.lat) && Number.isFinite(S.homeLoc.lng);
+  const destSet = S.destLoc && Number.isFinite(S.destLoc.lat) && Number.isFinite(S.destLoc.lng);
+  const homeR = Math.max(50, Number(S.homeRadius || 150));
+  const destR = Math.max(40, Number(S.destRadius || 120));
+
+  if (S.gpsAuto && (accuracy || 0) <= 120) {
+    // 1. 偵測離開出發地 (Moving from Home = Start Journey)
+    if (homeSet && (!SESSION || SESSION.phase === 'prep' || (SESSION.phase === 'done' && SESSION.date !== today()))) {
+      const dHome = haversineMeters(lat, lng, S.homeLoc.lat, S.homeLoc.lng);
+      if (dHome <= homeR) {
+        GPS.nearHomeSeen = true;
+        GPS.awayCount = 0;
+      } else {
+        GPS.awayCount++;
+        const farEnough = dHome > homeR + 100 || GPS.awayCount >= 2;
+        if (farEnough && !(SESSION && SESSION.gpsLeftTriggered)) {
+          if (!SESSION || SESSION.phase === 'done') startSession();
+          leaveHome({ autoGps: true });
+          return;
+        }
+      }
+    }
+    // 2. 偵測到達目的地 (Arrived at Destination = End Journey)
+    if (destSet && SESSION && SESSION.phase === 'rush') {
+      const dDest = haversineMeters(lat, lng, S.destLoc.lat, S.destLoc.lng);
+      if (dDest <= destR) {
+        arrive(null, { autoGps: true });
+        return;
+      }
+    }
+  }
+  if (tab === 'today' && !document.activeElement?.matches?.('input,select,textarea')) renderToday();
+}
+function startGpsTracking() {
+  if (!('geolocation' in navigator)) {
+    GPS.error = '此瀏覽器不支援 GPS 定位功能。';
+    render();
+    return;
+  }
+  if (GPS.watchId != null) navigator.geolocation.clearWatch(GPS.watchId);
+  GPS.active = true;
+  GPS.error = '';
+  GPS.awayCount = 0;
+  GPS.watchId = navigator.geolocation.watchPosition(
+    handleGpsPosition,
+    err => {
+      const msgs = {
+        1: '你拒絕咗 GPS 定位權限，請喺瀏覽器設定允許定位。',
+        2: '暫時未能取得 GPS 訊號，請移去較開揚位置再試。',
+        3: '取得 GPS 定位逾時，請再試一次。',
+      };
+      GPS.error = msgs[err.code] || 'GPS 定位失敗。';
+      if (err.code === 1) stopGpsTracking(false);
+      render();
+    },
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+  );
+  toast('已開啟 GPS 定位追蹤 📍');
+  render();
+}
+function stopGpsTracking(showToast = true) {
+  if (GPS.watchId != null && 'geolocation' in navigator) {
+    navigator.geolocation.clearWatch(GPS.watchId);
+  }
+  GPS.watchId = null;
+  GPS.active = false;
+  if (showToast) { toast('已停止 GPS 定位'); render(); }
+}
+function setLocFromCurrentGps(which) {
+  if (!('geolocation' in navigator)) {
+    GPS.error = '此瀏覽器不支援 GPS 定位功能。';
+    return render();
+  }
+  GPS.busyLoc = which;
+  GPS.error = '';
+  GPS.mapsError = '';
+  render();
+  navigator.geolocation.getCurrentPosition(
+    async pos => {
+      const lat = Number(pos.coords.latitude.toFixed(6));
+      const lng = Number(pos.coords.longitude.toFixed(6));
+      GPS.pos = { lat, lng, accuracy: Math.round(pos.coords.accuracy || 0), ts: Date.now() };
+      let label = which === 'home' ? (S.homeLoc.name || '屋企') : (S.destLoc.name || S.dest || '目的地');
+      let address = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+      try {
+        const resp = await fetch(`/api/geocode/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`);
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok) {
+          GPS.mapsError = data?.error || `地址查詢失敗 (${resp.status})`;
+        } else if (data?.results?.[0]?.formatted_address) {
+          address = data.results[0].formatted_address;
+          if (!label || label === '公司' || label === '屋企') {
+            label = address.split(',')[0].slice(0, 24);
+          }
+        }
+      } catch {
+        GPS.mapsError = '未能連線地址服務，已直接儲存 GPS 座標。';
+      }
+      if (which === 'home') {
+        S.homeLoc = { name: label, address, lat, lng };
+      } else {
+        S.destLoc = { name: label, address, lat, lng };
+        S.dest = label;
+      }
+      GPS.busyLoc = '';
+      saveAll();
+      if (!GPS.active) startGpsTracking();
+      else render();
+      toast(`已用目前 GPS 位置設定${which === 'home' ? '出發地' : '目的地'} 📍`);
+    },
+    err => {
+      GPS.busyLoc = '';
+      GPS.error = err.code === 1 ? '需要 GPS 定位權限先可以用目前位置。' : '無法取得目前 GPS 位置，請再試。';
+      render();
+    },
+    { enableHighAccuracy: true, timeout: 12000, maximumAge: 5000 }
+  );
+}
+function ensureAcToken() {
+  if (!AC.token) AC.token = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : ('tok_' + uid() + uid());
+  return AC.token;
+}
+function scheduleAutocomplete(which, rawText) {
+  const input = String(rawText || '').trim();
+  clearTimeout(AC.timer);
+  AC.field = which;
+  if (input.length < 2) {
+    AC.items = [];
+    renderAcDropdown(which);
+    return;
+  }
+  const reqKey = which + '|' + input;
+  if (AC.failedKey === reqKey || AC.lastQuery === reqKey) return;
+  AC.timer = setTimeout(async () => {
+    AC.lastQuery = reqKey;
+    try {
+      const body = { input, sessionToken: ensureAcToken() };
+      if (GPS.pos) body.center = { lat: GPS.pos.lat, lng: GPS.pos.lng };
+      const resp = await fetch('/api/places/autocomplete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok) {
+        if ([400, 403, 429].includes(resp.status)) AC.failedKey = reqKey;
+        GPS.mapsError = data?.error || `地點搜尋失敗 (${resp.status})`;
+        AC.items = [];
+        renderAcDropdown(which);
+        renderMapsAlert();
+        return;
+      }
+      GPS.mapsError = '';
+      AC.items = (data?.suggestions || [])
+        .map(s => s.placePrediction)
+        .filter(p => p && p.placeId && p.text?.text)
+        .map(p => ({ placeId: p.placeId, text: p.text.text }));
+      renderAcDropdown(which);
+      renderMapsAlert();
+    } catch {
+      GPS.mapsError = '未能連線 Google 地點搜尋服務。';
+      AC.items = [];
+      renderAcDropdown(which);
+      renderMapsAlert();
+    }
+  }, 300);
+}
+async function selectAutocompletePlace(which, placeId, fallbackText) {
+  const token = AC.token;
+  AC.items = [];
+  AC.field = null;
+  AC.token = '';
+  AC.lastQuery = '';
+  try {
+    const qs = token ? `?sessionToken=${encodeURIComponent(token)}` : '';
+    const resp = await fetch(`/api/places/${encodeURIComponent(placeId)}${qs}`);
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok) {
+      GPS.mapsError = data?.error || `讀取地點座標失敗 (${resp.status})`;
+      return render();
+    }
+    const lat = data?.location?.latitude;
+    const lng = data?.location?.longitude;
+    const name = data?.displayName?.text || fallbackText || '';
+    const address = data?.formattedAddress || fallbackText || '';
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      GPS.mapsError = '呢個地點冇座標資料，請揀另一個地址或用 GPS 定位。';
+      return render();
+    }
+    GPS.mapsError = '';
+    if (which === 'home') {
+      S.homeLoc = { name, address, lat, lng };
+    } else {
+      S.destLoc = { name, address, lat, lng };
+      S.dest = name;
+    }
+    saveAll();
+    render();
+    toast(`已設定${which === 'home' ? '出發地' : '目的地'}：${name} 📍`);
+  } catch {
+    GPS.mapsError = '讀取地點詳情失敗，請再試。';
+    render();
+  }
+}
+function renderAcDropdown(which) {
+  const box = document.querySelector(`[data-ac-box="${which}"]`);
+  if (!box) return;
+  if (AC.field !== which || !AC.items.length) {
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML = `<div class="ac-list">${AC.items.map(it =>
+    `<button type="button" class="ac-item" data-pick-place="${which}|${esc(it.placeId)}" data-pick-label="${esc(it.text)}">${ICO.pin} ${esc(it.text)}</button>`
+  ).join('')}</div>`;
+}
+function renderMapsAlert() {
+  document.querySelectorAll('[data-maps-alert]').forEach(el => {
+    const msg = GPS.error || GPS.mapsError;
+    el.textContent = msg;
+    el.hidden = !msg;
+  });
 }
 
 /* ---------- 鬧鐘 ---------- */
@@ -859,6 +1511,49 @@ function viewHome() {
       </div>
     </div>`;
   }).join('');
+  function gpsPanelHtml(compact = false) {
+    const homeSet = S.homeLoc && Number.isFinite(S.homeLoc.lat) && Number.isFinite(S.homeLoc.lng);
+    const destSet = S.destLoc && Number.isFinite(S.destLoc.lat) && Number.isFinite(S.destLoc.lng);
+    const dHome = (GPS.pos && homeSet) ? haversineMeters(GPS.pos.lat, GPS.pos.lng, S.homeLoc.lat, S.homeLoc.lng) : NaN;
+    const dDest = (GPS.pos && destSet) ? haversineMeters(GPS.pos.lat, GPS.pos.lng, S.destLoc.lat, S.destLoc.lng) : NaN;
+    const alertMsg = GPS.error || GPS.mapsError;
+    return `<div class="card gps-card">
+      <div class="gps-bar">
+        <h3 style="margin:0"><span class="gps-dot ${GPS.active ? 'on' : ''}"></span>${ICO.pin} GPS 自動感應${GPS.active && GPS.pos ? ` · ±${GPS.pos.accuracy}m` : ''}</h3>
+        <button type="button" class="btn small ${GPS.active ? 'ghost' : 'accent'}" data-act="toggleGps">${GPS.active ? '停止 GPS' : '開啟 GPS 定位'}</button>
+      </div>
+      ${!compact ? `<div class="small-note" style="margin-top:6px">離開出發地（>${Number(S.homeRadius || 150)}米）自動開始趕路；到達目的地（≤${Number(S.destRadius || 120)}米）自動結束行程。</div>` : ''}
+      ${GPS.pos && (homeSet || destSet) ? `<div class="gps-metrics">
+        <div class="gps-metric"><span class="gps-metric-label">距離出發地（${esc(S.homeLoc.name || '屋企')}）</span><span class="gps-metric-val">${fmtDist(dHome)}</span></div>
+        <div class="gps-metric"><span class="gps-metric-label">距離目的地（${esc(S.destLoc.name || S.dest || '目的地')}）</span><span class="gps-metric-val">${fmtDist(dDest)}</span></div>
+      </div>` : (GPS.active ? `<div class="small-note">等待 GPS 訊號中…${!homeSet || !destSet ? '（請先設定出發地同目的地座標）' : ''}</div>` : '')}
+      ${!compact ? `<label class="chk" style="margin-top:8px"><input type="checkbox" data-k="gpsAuto" ${S.gpsAuto ? 'checked' : ''}>啟用 GPS 自動開始 / 結束行程</label>` : ''}
+      <div class="gps-alert" role="alert" data-maps-alert ${alertMsg ? '' : 'hidden'}>${esc(alertMsg)}</div>
+    </div>`;
+  }
+  function locationPickersHtml() {
+    const homeSet = S.homeLoc && Number.isFinite(S.homeLoc.lat);
+    const destSet = S.destLoc && Number.isFinite(S.destLoc.lat);
+    return `
+    <div class="loc-field">
+      <label for="inFromLoc">出發地（From / 屋企）</label>
+      <div class="loc-input-row">
+        <input id="inFromLoc" type="text" data-loc-input="home" value="${esc(S.homeLoc.name || '')}" placeholder="搜尋地址或地點（例如：太古城）" autocomplete="off">
+        <button type="button" class="btn small ghost" data-gps-set="home" ${GPS.busyLoc === 'home' ? 'disabled' : ''}>${ICO.pin} ${GPS.busyLoc === 'home' ? '定位中…' : '用而家 GPS'}</button>
+      </div>
+      <div data-ac-box="home"></div>
+      <div class="loc-badge ${homeSet ? '' : 'unset'}">${homeSet ? `✓ 已定位：${esc(S.homeLoc.address || `${S.homeLoc.lat.toFixed(4)}, ${S.homeLoc.lng.toFixed(4)}`)}` : '未設定座標（搜尋地點或撳「用而家 GPS」）'}</div>
+    </div>
+    <div class="loc-field">
+      <label for="inToLoc">目的地（To）</label>
+      <div class="loc-input-row">
+        <input id="inToLoc" type="text" data-loc-input="dest" value="${esc(S.destLoc.name || S.dest || '')}" placeholder="搜尋目的地地址（例如：中環 IFC）" autocomplete="off">
+        <button type="button" class="btn small ghost" data-gps-set="dest" ${GPS.busyLoc === 'dest' ? 'disabled' : ''}>${ICO.pin} ${GPS.busyLoc === 'dest' ? '定位中…' : '用而家 GPS'}</button>
+      </div>
+      <div data-ac-box="dest"></div>
+      <div class="loc-badge ${destSet ? '' : 'unset'}">${destSet ? `✓ 已定位：${esc(S.destLoc.address || `${S.destLoc.lat.toFixed(4)}, ${S.destLoc.lng.toFixed(4)}`)}` : '未設定座標（搜尋地點或撳「用而家 GPS」）'}</div>
+    </div>`;
+  }
   return `
   ${savedPlansCardHtml()}
   <div class="card">
@@ -867,12 +1562,14 @@ function viewHome() {
       <div><label for="inArrive">幾點要到</label><input id="inArrive" type="time" data-k="arrive" value="${esc(S.arrive)}"></div>
       <div><label for="inSnooze">預留賴床（分鐘）</label><input id="inSnooze" type="number" min="0" max="60" data-k="snooze" value="${Number(S.snooze || 0)}"></div>
     </div>
+    ${locationPickersHtml()}
     <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px">
       <span class="pill indigo">${imp().label}</span>
       ${imp().buffer ? `<span class="pill amber">緩衝 ${imp().buffer} 分鐘</span>` : ''}
       ${S.rain ? `<span class="pill amber">落雨加時</span>` : ''}
     </div>
   </div>
+  ${gpsPanelHtml(false)}
   <div id="homeHero">${homeHeroHtml(p)}</div>
   <div class="card">
     <div class="row" style="border-bottom:none;padding:0 0 6px">
@@ -888,6 +1585,38 @@ function viewHome() {
   </div>
   <div class="card"><h3>${ICO.route} 混合交通路線比較</h3><div id="homeRoutes">${homeRoutesHtml()}</div></div>
   <div id="homeActions">${homeActionsHtml(p)}</div>`;
+}
+
+function gpsCompactCardHtml() {
+  const homeSet = S.homeLoc && Number.isFinite(S.homeLoc.lat);
+  const destSet = S.destLoc && Number.isFinite(S.destLoc.lat);
+  const dHome = (GPS.pos && homeSet) ? haversineMeters(GPS.pos.lat, GPS.pos.lng, S.homeLoc.lat, S.homeLoc.lng) : NaN;
+  const dDest = (GPS.pos && destSet) ? haversineMeters(GPS.pos.lat, GPS.pos.lng, S.destLoc.lat, S.destLoc.lng) : NaN;
+  const alertMsg = GPS.error || GPS.mapsError;
+  return `<div class="card gps-card" style="padding:12px 14px">
+    <div class="gps-bar">
+      <span style="font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:6px">
+        <span class="gps-dot ${GPS.active ? 'on' : ''}"></span>
+        ${GPS.active ? (GPS.pos ? `GPS 追蹤中 · 離出發地 ${fmtDist(dHome)} · 離目的地 ${fmtDist(dDest)}` : 'GPS 定位中…') : 'GPS 自動感應未開啟'}
+      </span>
+      <button type="button" class="btn small ${GPS.active ? 'ghost' : 'accent'}" data-act="toggleGps">${GPS.active ? '停止' : '開啟 GPS'}</button>
+    </div>
+    <div class="gps-alert" role="alert" data-maps-alert ${alertMsg ? '' : 'hidden'}>${esc(alertMsg)}</div>
+  </div>`;
+}
+
+function agoDropdownHtml(baseMin) {
+  const totalAgo = Number(agoHr || 0) * 60 + Number(agoMin || 0);
+  const targetT = fmt(baseMin - totalAgo);
+  const hrOpts = Array.from({ length: 13 }, (_, h) => `<option value="${h}" ${Number(agoHr) === h ? 'selected' : ''}>${h} 小時</option>`).join('');
+  const minOpts = Array.from({ length: 60 }, (_, m) => `<option value="${m}" ${Number(agoMin) === m ? 'selected' : ''}>${m} 分鐘</option>`).join('');
+  return `
+  <div class="ago-row">
+    <select data-ago-hr aria-label="幾多小時前">${hrOpts}</select>
+    <select data-ago-min aria-label="幾多分鐘前">${minOpts}</select>
+    <span class="muted" style="font-weight:600">前</span>
+  </div>
+  <div class="ago-preview">對應時間：${targetT}（${totalAgo === 0 ? '而家' : fmtAgoLabel(totalAgo)}）</div>`;
 }
 
 function viewPrep() {
@@ -913,7 +1642,11 @@ function viewPrep() {
   const statusText = P.late ? '已經超時' : secLeft > 300 ? '時間安全' : secLeft > 120 ? '加快腳步' : '最後死線';
   const totalPrepSpan = Math.max(1, (P.leaveBy - SESSION.wakeAt) * 60);
   const pctLeft = Math.max(0, Math.min(100, (secLeft / totalPrepSpan) * 100));
-  const planned = cur ? (SESSION.planned[cur.id] || stepTime(cur, 0)) : 0; const over = cur ? el - planned : 0;
+  const planned = cur ? (SESSION.planned[cur.id] || stepTime(cur, 0)) : 0;
+  const over = cur ? el - planned : 0;
+  const itemRemSec = cur ? (planned - el) * 60 : 0;
+  const itemPctLeft = cur && planned > 0 ? Math.max(0, Math.min(100, ((planned - el) / planned) * 100)) : 0;
+  const canPrev = Boolean(SESSION.prepHistory && SESSION.prepHistory.length);
   const upcoming = rem.slice(1).map(s => { const t = stepTime(s, P.level), tag = stepTag(s, P.level); return `<div class="row"><span class="${t ? '' : 'cut'}">${esc(s.name)}</span><span>${tag ? `<span class="tag">${tag}</span> ` : ''}${t ? Math.round(t) + ' 分' : ''}</span></div>`; }).join('') || '<div class="muted">冇喇，可以出門！</div>';
   const spontaneousDrawer = prepAddOpen ? `<div class="quick-shelf">
     <div class="muted" style="font-weight:600">突然想做啲咩？一撳即刻開始計時：</div>
@@ -926,8 +1659,14 @@ function viewPrep() {
       <button type="button" class="btn small primary" data-act="insertCustomPrep">開始計時</button>
     </div>
   </div>` : '';
+  const prepForgotBox = (cur && prepForgotOpen) ? `<div class="manual-arrive-box">
+    <div style="font-size:13px;font-weight:600">忘記咗撳完成「${esc(cur.name)}」？揀幾耐前完成：</div>
+    ${agoDropdownHtml(now)}
+    <button type="button" class="btn small primary" style="width:100%;margin-top:8px" data-act="confirmPrepAgo">${ICO.check} 確認已完成「${esc(cur.name)}」</button>
+  </div>` : '';
   return `
   ${SESSION.banner ? `<div class="banner">${esc(SESSION.banner)}</div>` : ''}
+  ${gpsCompactCardHtml()}
   <div class="card ${color}">
     <div class="row" style="border-bottom:none;padding:0 0 6px">
       <h3 style="margin:0">${ICO.door} 出門死線 ${fmt(P.leaveBy)}</h3>
@@ -939,11 +1678,15 @@ function viewPrep() {
   </div>
   ${cur ? `<div class="card ${over > 0 ? 'o' : ''}">
     <div class="row" style="border-bottom:none;padding:0 0 4px">
-      <h3 style="margin:0">${ICO.clock} 而家做緊</h3>
+      <h3 style="margin:0">${ICO.clock} 而家做緊（每項倒數）</h3>
       <button type="button" class="btn small ghost" data-act="togglePrepAdd">${prepAddOpen ? ICO.x + ' 收埋' : ICO.plus + ' 臨時加項目'}</button>
     </div>
-    <div class="big">${esc(cur.name)}</div>
-    <div class="muted" style="margin-top:6px;color:var(--text)">已用 ${fmtSec(el * 60)} / 預計 ${Math.round(planned)}:00 ${over > 0 ? `· 超時 ${fmtSec(over * 60)}，後面已自動壓縮` : ''}</div>
+    <div class="item-countdown-row">
+      <div class="big">${esc(cur.name)}</div>
+      <div class="item-countdown ${over > 0 ? 'over' : 'ok'}">${over > 0 ? `超時 +${fmtSec(over * 60)}` : `仲剩 ${fmtSec(itemRemSec)}`}</div>
+    </div>
+    <div class="item-bar-track" aria-hidden="true"><div class="item-bar-fill ${over > 0 ? 'over' : ''}" style="width:${over > 0 ? 100 : itemPctLeft}%"></div></div>
+    <div class="muted" style="margin-top:6px;color:var(--text)">已用 ${fmtSec(el * 60)} / 預計 ${Math.round(planned)}:00${over > 0 ? ' · 後面已自動壓縮' : ''}</div>
     ${spontaneousDrawer}
   </div>`
       : `<div class="card g">
@@ -952,7 +1695,12 @@ function viewPrep() {
   <div class="card"><h3>${ICO.list} 之後步驟（${LEVEL_NAME[P.level]}）</h3>${upcoming}</div>
   <div class="sticky-cta">
     ${cur ? `<div class="grid2"><button class="btn primary" style="margin-top:0" data-act="done">${ICO.check} 完成「${esc(cur.name)}」</button><button class="btn ghost" style="margin-top:0" data-act="skip">${ICO.skip} 跳過</button></div>` : ''}
-    <button class="btn ${cur ? 'accent' : 'primary'}" data-act="leave">${ICO.door} 我出門喇！</button>
+    ${prepForgotBox}
+    <div class="grid2" style="margin-top:6px">
+      ${cur ? `<button class="btn small ghost" style="width:100%" data-act="togglePrepForgot">${ICO.clock} ${prepForgotOpen ? '收埋補填' : '忘記撳？補填完成'}</button>` : ''}
+      ${canPrev ? `<button class="btn small ghost" style="width:100%" data-act="prevStep">${ICO.undo} 上一步（撳錯復原）</button>` : (!cur ? '' : `<button class="btn small accent" style="width:100%" data-act="leave">${ICO.door} 我出門喇！</button>`)}
+    </div>
+    ${(!cur || canPrev) ? `<button class="btn ${cur ? 'accent' : 'primary'}" style="margin-top:6px" data-act="leave">${ICO.door} 我出門喇！</button>` : ''}
   </div>`;
 }
 
@@ -969,10 +1717,13 @@ function viewRush() {
   const arriveT = toMin(S.arrive);
   const el = now - SESSION.legStart;
   let status = 'g', msg = '', eta, subInfo = '';
+  let legRemSec = null, legPlannedMin = 0;
 
   if (leg.type === 'walk') {
     const remWalk = Math.max(m.walk - el, 0);
     const remRun = Math.max(m.run - el * (m.run / (m.walk || 1)), 0);
+    legPlannedMin = m.walk;
+    legRemSec = (m.walk - el) * 60;
     if (isLast) {
       // 落車後最後衝刺雷達（Final Sprint Meter）
       const slack = arriveT - now;
@@ -1001,17 +1752,27 @@ function viewRush() {
   } else if (SESSION.sub === 'riding') {
     const rideEl = now - SESSION.boardAt;
     const leftRide = Math.max(m.ride - rideEl, 0);
+    legPlannedMin = m.ride;
+    legRemSec = (m.ride - rideEl) * 60;
     msg = `搭緊 ${leg.name}，仲有約 ${Math.ceil(leftRide)} 分鐘`;
     subInfo = `已搭 ${fmtSec(rideEl * 60)}${nextLeg ? ' · 落車後：' + nextLeg.name : ''}`;
     eta = arrivalFromLeg(activeRoute, SESSION.legIdx + 1, now + leftRide).arr;
   } else if (leg.type === 'fixed') {
     const d1 = m.deps.find(d => d >= Math.max(now, SESSION.minDep));
     if (d1 == null) { status = 'r'; msg = '今日冇班次喇'; eta = Infinity; }
-    else { msg = `等緊 ${leg.name}，${fmt(d1)} 開（仲有 ${fmtSec((d1 - now) * 60)}）`; eta = arrivalFromLeg(activeRoute, SESSION.legIdx, now, false, SESSION.minDep).arr; }
+    else {
+      legPlannedMin = Math.max(1, d1 - SESSION.legStart);
+      legRemSec = (d1 - now) * 60;
+      msg = `等緊 ${leg.name}，${fmt(d1)} 開`;
+      eta = arrivalFromLeg(activeRoute, SESSION.legIdx, now, false, SESSION.minDep).arr;
+    }
     subInfo = `已等 ${fmtSec(el * 60)}`;
   } else {
+    const estWait = m.wait + (SESSION.extraWait || 0);
+    legPlannedMin = estWait;
+    legRemSec = (estWait - el) * 60;
     msg = `等緊 ${leg.name}…`;
-    subInfo = `已等 ${fmtSec(el * 60)}`;
+    subInfo = `已等 ${fmtSec(el * 60)} / 預計等 ${Math.round(estWait)} 分`;
     eta = arrivalFromLeg(activeRoute, SESSION.legIdx, now, false, 0, SESSION.extraWait).arr;
   }
 
@@ -1037,14 +1798,34 @@ function viewRush() {
   const lateBy = eta - arriveT;
   const etaColor = !isFinite(eta) || lateBy > tolerance() ? 'r' : lateBy > 0 ? 'y' : 'g';
   const chain = legs.map((l, i) => `<span class="leg-chip ${i < SESSION.legIdx ? 'done' : i === SESSION.legIdx ? 'active' : ''}">${i + 1}. ${esc(l.name)}</span>`).join('<span>→</span>');
+  const canBackRush = Boolean((SESSION.rushHistory && SESSION.rushHistory.length) || SESSION.prepBeforeLeave);
+  const backLabel = (SESSION.rushHistory && SESSION.rushHistory.length) ? '返回上一程' : '返回準備模式';
+  const legOver = legRemSec != null && legRemSec < 0;
+  const legPct = (legRemSec != null && legPlannedMin > 0) ? Math.max(0, Math.min(100, (legRemSec / (legPlannedMin * 60)) * 100)) : 0;
 
   let btns = '';
   if (leg.type === 'walk') btns = `<button class="btn primary" style="margin-top:0" data-act="nextLeg">${isLast ? ICO.check + ' 到達目的地！' : ICO.arrowR + ' 到站，進入「' + esc(nextLeg.name) + '」'}</button>`;
   else if (SESSION.sub === 'waiting') btns = `<div class="grid2"><button class="btn primary" style="margin-top:0" data-act="board">${ICO.check} 上咗車</button><button class="btn danger" style="margin-top:0" data-act="missed">${ICO.x} 上唔到</button></div>`;
   else btns = `<button class="btn primary" style="margin-top:0" data-act="nextLeg">${isLast ? ICO.check + ' 落車，到達目的地' : ICO.arrowR + ' 落車！開始「' + esc(nextLeg.name) + '」'}</button>`;
 
+  const stepActionLabel = (leg.type !== 'walk' && SESSION.sub === 'waiting') ? '補填上車' : '完成呢程';
+  const manualBox = manualArriveOpen ? `<div class="manual-arrive-box">
+    <div style="font-size:13px;font-weight:600">忘記咗撳？揀幾耐前完成 / 到達：</div>
+    ${agoDropdownHtml(now)}
+    <div class="grid2" style="margin-top:8px">
+      ${!isLast ? `<button type="button" class="btn small accent" style="width:100%;margin-top:0" data-act="confirmRushStepAgo">${ICO.check} ${stepActionLabel}</button>` : ''}
+      <button type="button" class="btn small primary" style="width:100%;margin-top:0" data-act="confirmRushArriveAgo">${ICO.flag} 已到達目的地</button>
+    </div>
+    <div class="muted" style="font-size:12px;margin-top:10px">或直接揀到達時間：</div>
+    <div class="inline-form" style="margin-top:4px">
+      <input type="time" id="manualArriveTime" value="${esc(manualArriveVal || fmt(now))}" aria-label="實際到達時間">
+      <button type="button" class="btn small ghost" data-act="confirmManualArrive">${ICO.check} 確認時間</button>
+    </div>
+  </div>` : '';
+
   return `
   ${SESSION.banner ? `<div class="banner">${esc(SESSION.banner)}</div>` : ''}
+  ${gpsCompactCardHtml()}
   <div class="card">
     <div class="row" style="border-bottom:none;padding:0 0 6px">
       <h3 style="margin:0">${ICO.route} ${esc(rt.name)}（第 ${SESSION.legIdx + 1}/${legs.length} 程）</h3>
@@ -1054,14 +1835,23 @@ function viewRush() {
   </div>
   <div class="card ${status}${status === 'o' || status === 'r' ? ' blink' : ''}">
     <h3>${esc(leg.name)}${subInfo ? ' · ' + esc(subInfo) : ''}</h3>
-    <div class="big">${esc(msg)}</div>
+    ${legRemSec != null ? `<div class="item-countdown-row" style="margin-top:4px">
+      <div class="big" style="font-size:24px">${esc(msg)}</div>
+      <div class="item-countdown ${legOver ? 'over' : 'ok'}">${legOver ? `超時 +${fmtSec(-legRemSec)}` : `仲剩 ${fmtSec(legRemSec)}`}</div>
+    </div>
+    <div class="item-bar-track" aria-hidden="true"><div class="item-bar-fill ${legOver ? 'over' : ''}" style="width:${legOver ? 100 : legPct}%"></div></div>` : `<div class="big">${esc(msg)}</div>`}
   </div>
   <div class="card ${etaColor}"><h3>${ICO.flag} 預計到達</h3><div class="huge">${fmt(eta)}</div>
     <div class="muted" style="color:var(--text);margin-top:4px">${!isFinite(eta) ? '冇車喇，考慮的士 🚕' : lateBy > 0 ? `遲 ${Math.round(lateBy)} 分鐘${lateBy > tolerance() ? ' 😰 要唔要通知人？' : '（容忍範圍內）'}` : `早 ${Math.round(-lateBy)} 分鐘 ✅`}</div></div>
   <div class="sticky-cta">
     ${btns}
+    ${manualBox}
     <div class="grid2" style="margin-top:6px">
-      <button class="btn small ghost" style="width:100%" data-act="insertTransfer">${ICO.plus} 臨時轉車 / 等車</button>
+      ${canBackRush ? `<button class="btn small ghost" style="width:100%" data-act="prevLeg">${ICO.undo} ${backLabel}</button>` : `<button class="btn small ghost" style="width:100%" data-act="insertTransfer">${ICO.plus} 臨時轉車 / 等車</button>`}
+      <button class="btn small ghost" style="width:100%" data-act="toggleManualArrive">${ICO.clock} ${manualArriveOpen ? '收埋補填' : '忘記撳？補填時間'}</button>
+    </div>
+    <div class="grid2" style="margin-top:6px">
+      ${canBackRush ? `<button class="btn small ghost" style="width:100%" data-act="insertTransfer">${ICO.plus} 臨時轉車 / 等車</button>` : ''}
       ${!isLast ? `<button class="btn small ghost" style="width:100%" data-act="arrive">${ICO.check} 直接到達</button>` : `<button class="btn small ghost" style="width:100%" data-act="reset">取消行程</button>`}
     </div>
   </div>`;
@@ -1074,9 +1864,19 @@ function viewDone() {
   return `
   <div class="card ${color}"><h3>${esc(S.dest)} · 目標 ${esc(log.target)}</h3>
     <div class="huge">${late <= 0 ? '準時 ✅' : `遲 ${fmtSec(late * 60)}`}</div>
-    <div>實際 ${fmt(log.arr)} 到 · ${esc(log.route)}${log.missed ? ` · 上唔到車 ${log.missed} 次` : ''}</div></div>
+    <div>實際 ${fmt(log.arr)} 到 · ${esc(log.route)}${log.missed ? ` · 上唔到車 ${log.missed} 次` : ''}${log.autoGps ? ' · 📍 GPS 自動記錄' : ''}${log.manualArr ? ' · ✏️ 手動調整' : ''}</div></div>
   <div class="card"><div class="big" style="font-size:22px">${esc(resultMsg(log))}</div>
     ${log.cause && !log.ok ? `<div class="small-note">主要原因：${{ wake: '😴 遲起身', step: '🧴 ' + esc(log.cause.s || '') + ' 超時', leave: '🚪 遲出門', bus: '🚌 等車 / 上唔到車' }[log.cause.k]}（${Math.round(log.cause.m)} 分鐘）</div>` : ''}</div>
+  <div class="card">
+    <h3>${ICO.edit} 忘記咗即時撳到達？可揀幾耐前完成或改時間</h3>
+    ${agoDropdownHtml(nowMin())}
+    <button type="button" class="btn small primary" style="width:100%;margin-top:8px" data-act="applyDoneAgo">${ICO.check} 套用為實際到達時間</button>
+    <div class="muted" style="font-size:12px;margin-top:10px">或直接揀到達時間：</div>
+    <div class="inline-form" style="margin-top:4px">
+      <input type="time" id="editDoneArriveTime" value="${esc(fmt(log.arr))}" aria-label="修改實際到達時間">
+      <button type="button" class="btn small ghost" data-act="updateDoneArrive">${ICO.check} 更新時間</button>
+    </div>
+  </div>
   ${!log.ok && !log.ext ? `<button class="btn ghost" data-act="external">其實係外部原因（延誤 / 天氣）</button>` : ''}
   <button class="btn primary" data-act="reset">返主頁</button>`;
 }
@@ -1112,6 +1912,11 @@ function renderSettings() {
     <div style="margin-top:8px">
       <label class="chk"><input type="checkbox" data-k="rain" ${S.rain ? 'checked' : ''}>今日落雨（行路 +20%、等車 +30%）</label>
       <label class="chk"><input type="checkbox" data-k="voice" ${S.voice ? 'checked' : ''}>廣東話語音提示</label>
+      <label class="chk"><input type="checkbox" data-k="gpsAuto" ${S.gpsAuto ? 'checked' : ''}>啟用 GPS 自動開始 / 結束行程</label>
+    </div>
+    <div class="grid2" style="margin-top:8px">
+      <div><label>離開出發地感應半徑（米）</label><input data-k="homeRadius" type="number" min="50" max="1000" value="${Number(S.homeRadius || 150)}"></div>
+      <div><label>到達目的地感應半徑（米）</label><input data-k="destRadius" type="number" min="40" max="1000" value="${Number(S.destRadius || 120)}"></div>
     </div>
   </div>
   <div class="card"><h3>${ICO.list} 準備步驟（估計 · 分類 · 快速版）</h3>
@@ -1120,9 +1925,33 @@ function renderSettings() {
   <h3 style="color:var(--muted);font-size:13px;margin:16px 0 8px;display:flex;align-items:center;gap:6px">${ICO.route} 混合交通路線（由上至下優先）</h3>
   ${renderRouteEditorCards()}
   <button class="btn ghost" data-act="addRoute">${ICO.plus} 加後備路線</button>
+  <div class="card" style="margin-top:14px">
+    <h3>${ICO.save} 雲端同步與備份還原（Safari ↔ iPhone 主畫面共用）</h3>
+    <div class="small-note" style="margin-top:0;margin-bottom:10px">
+      ${CLOUD.user
+        ? `已登入 <b>${esc(CLOUD.user.displayName || CLOUD.user.email)}</b>。無論用 Safari 定係 iPhone 主畫面打開，所有計劃、路線同時間紀錄都會自動同步，日後更新功能亦會保留。`
+        : 'iPhone 主畫面 App 同 Safari 預設唔會共用本機資料。登入 Google 帳戶後即可自動雲端同步；或者可以用下面「複製備份碼 / 貼上還原」手動搬移紀錄。'}
+    </div>
+    ${CLOUD.user
+      ? `<div class="grid2">
+          <button type="button" class="btn small primary" style="width:100%" data-act="cloudSyncNow">${ICO.save} 立即同步至雲端</button>
+          <button type="button" class="btn small ghost" style="width:100%" data-act="cloudSignOut">登出 Google</button>
+        </div>`
+      : `<button type="button" class="btn primary" style="margin-top:0" data-act="cloudSignIn">用 Google 登入開啟雲端同步 ☁️</button>`}
+    <div class="grid2" style="margin-top:10px">
+      <button type="button" class="btn small ghost" style="width:100%" data-act="copyBackup">📋 複製備份碼</button>
+      <button type="button" class="btn small ghost" style="width:100%" data-act="exportBackup">⬇️ 下載 JSON 備份</button>
+    </div>
+    <textarea id="backupInput" class="backup-textarea" placeholder="想從 Safari 搬紀錄去主畫面？喺呢度貼上備份碼，或者揀 JSON 檔案匯入…"></textarea>
+    <div class="grid2" style="margin-top:8px">
+      <button type="button" class="btn small accent" style="width:100%" data-act="importBackupText">${ICO.check} 貼上還原 / 合併</button>
+      <label class="btn small ghost" style="width:100%;margin-top:0;cursor:pointer">📂 揀 JSON 檔匯入<input type="file" id="backupFileInput" accept=".json,application/json" hidden></label>
+    </div>
+    <div class="small-note">目前紀錄：${PLANS.length} 個計劃 · ${RECORDS.length} 條步驟紀錄 · ${LOGS.length} 條到達紀錄（Schema v${SCHEMA_VERSION}）</div>
+  </div>
   <div class="card" style="margin-top:14px"><h3>${ICO.zap} 試玩與資料</h3>
     <button class="btn accent" data-act="demo">${ICO.zap} 試玩：當 60 分鐘後要到，即刻開始</button>
-    <button class="btn danger" data-act="wipe">${ICO.trash} 清除所有資料（重開首次問答）</button></div>`;
+    <button class="btn danger" data-act="wipe">${ICO.trash} 清除本機所有資料（重開首次問答）</button></div>`;
 }
 
 /* ---------- 畫面：報告 ---------- */
@@ -1169,9 +1998,26 @@ document.querySelector('nav').addEventListener('click', e => {
   if (b) { tab = b.dataset.tab; render(); }
 });
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-act],[data-wiz],[data-preset],[data-set-imp],[data-set-snooze],[data-load-plan],[data-quick-add],[data-insert-prep],[data-step-delta],[data-move-step],[data-del-step],[data-del-route],[data-up-route],[data-add-leg],[data-del-leg]');
+  const t = e.target.closest('[data-act],[data-wiz],[data-preset],[data-set-imp],[data-set-snooze],[data-load-plan],[data-quick-add],[data-insert-prep],[data-step-delta],[data-move-step],[data-del-step],[data-del-route],[data-up-route],[data-add-leg],[data-del-leg],[data-gps-set],[data-pick-place],[data-manual-offset],[data-done-offset]');
   if (!t) return;
   unlockAudio();
+  if (t.dataset.gpsSet) return setLocFromCurrentGps(t.dataset.gpsSet);
+  if (t.dataset.pickPlace) {
+    const [which, placeId] = t.dataset.pickPlace.split('|');
+    return selectAutocompletePlace(which, placeId, t.dataset.pickLabel || '');
+  }
+  if (t.dataset.manualOffset) {
+    const mins = Number(t.dataset.manualOffset);
+    manualArriveVal = fmt(nowMin() - mins);
+    const inp = $('#manualArriveTime');
+    if (inp) inp.value = manualArriveVal;
+    return;
+  }
+  if (t.dataset.doneOffset) {
+    const log = SESSION && LOGS[SESSION.logIdx];
+    if (log) updateDoneArrivalTime(log.arr - Number(t.dataset.doneOffset));
+    return;
+  }
   if (t.dataset.insertPrep) { const [n, m] = t.dataset.insertPrep.split('|'); return insertPrepItem(n, Number(m)); }
   if (t.dataset.moveStep) { const [sid, d] = t.dataset.moveStep.split('|'); return moveStepBy(sid, Number(d)); }
   if (t.dataset.loadPlan) return loadPlan(t.dataset.loadPlan);
@@ -1209,6 +2055,66 @@ document.addEventListener('click', e => {
     if (rt && rt.legs.length > 1) { rt.legs = rt.legs.filter(l => l.id !== lid); saveAll(); return render(); }
   }
   const a = t.dataset.act;
+  if (a === 'cloudSignIn') {
+    if (window.RushCloud) window.RushCloud.signIn();
+    else toast('雲端模組載入失敗，請重新整理頁面');
+    return;
+  }
+  if (a === 'cloudSignOut') {
+    if (window.RushCloud) window.RushCloud.signOut().then(() => toast('已登出 Google 帳戶'));
+    return;
+  }
+  if (a === 'cloudSyncNow') {
+    if (!CLOUD.user) return toast('請先登入 Google 帳戶');
+    writeLocalOnly(Date.now());
+    scheduleCloudSave(true);
+    toast('已觸發雲端同步 ☁️');
+    return;
+  }
+  if (a === 'copyBackup') return copyBackupJson();
+  if (a === 'exportBackup') return exportBackupFile();
+  if (a === 'importBackupText') return importBackupJson($('#backupInput')?.value || '');
+  if (a === 'toggleGps') return GPS.active ? stopGpsTracking(true) : startGpsTracking();
+  if (a === 'prevStep') return prevPrepStep();
+  if (a === 'prevLeg') return prevRushLeg();
+  if (a === 'togglePrepForgot') {
+    prepForgotOpen = !prepForgotOpen;
+    return renderToday();
+  }
+  if (a === 'confirmPrepAgo') {
+    const mins = Number(agoHr || 0) * 60 + Number(agoMin || 0);
+    return finishStep(false, mins);
+  }
+  if (a === 'toggleManualArrive') {
+    manualArriveOpen = !manualArriveOpen;
+    if (manualArriveOpen) manualArriveVal = fmt(nowMin() - (Number(agoHr || 0) * 60 + Number(agoMin || 0)));
+    return renderToday();
+  }
+  if (a === 'confirmRushStepAgo') {
+    const mins = Number(agoHr || 0) * 60 + Number(agoMin || 0);
+    const legs = (SESSION && SESSION.rushLegs) || [];
+    const leg = legs[SESSION.legIdx];
+    const act = (leg && leg.type !== 'walk' && SESSION.sub === 'waiting') ? 'board' : 'nextLeg';
+    return rushAction(act, mins);
+  }
+  if (a === 'confirmRushArriveAgo') {
+    const mins = Number(agoHr || 0) * 60 + Number(agoMin || 0);
+    return arrive(nowMin() - mins);
+  }
+  if (a === 'applyDoneAgo') {
+    const mins = Number(agoHr || 0) * 60 + Number(agoMin || 0);
+    return updateDoneArrivalTime(nowMin() - mins);
+  }
+  if (a === 'confirmManualArrive') {
+    const val = ($('#manualArriveTime')?.value || manualArriveVal || '').trim();
+    if (!val) return toast('請選擇實際到達時間');
+    return arrive(toMin(val));
+  }
+  if (a === 'updateDoneArrive') {
+    const val = ($('#editDoneArriveTime')?.value || '').trim();
+    if (!val) return toast('請選擇實際到達時間');
+    return updateDoneArrivalTime(toMin(val));
+  }
   if (a === 'savePlan') return saveCurrentPlan();
   if (a === 'saveAsNew') return saveAsNewPlan();
   if (a === 'renamePlan') return renameCurrentPlan();
@@ -1228,7 +2134,7 @@ document.addEventListener('click', e => {
   if (a === 'leave') leaveHome();
   if (['nextLeg', 'missed', 'board', 'arrive'].includes(a)) rushAction(a);
   if (a === 'external') { const l = LOGS[SESSION.logIdx]; l.ext = true; saveAll(); render(); speak(EXTERNAL_LINE); }
-  if (a === 'reset') { SESSION = null; saveAll(); syncWakeLock(); render(); }
+  if (a === 'reset') { SESSION = null; manualArriveOpen = false; prepForgotOpen = false; saveAll(); syncWakeLock(); render(); }
   if (a === 'toggleAlarm') {
     ALARM.on = !ALARM.on; ALARM.fired = ''; ALARM.snoozeUntil = 0; LS.set('alarm', ALARM);
     if (ALARM.on && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
@@ -1245,10 +2151,28 @@ document.addEventListener('click', e => {
 
 function handleFieldUpdate(e) {
   const t = e.target;
+  if (t.id === 'backupFileInput' && t.files && t.files[0]) {
+    const reader = new FileReader();
+    reader.onload = () => importBackupJson(String(reader.result || ''));
+    reader.readAsText(t.files[0]);
+    t.value = '';
+    return;
+  }
+  if (t.dataset.agoHr !== undefined) {
+    agoHr = Math.max(0, Math.min(12, Number(t.value) || 0));
+    manualArriveVal = fmt(nowMin() - (agoHr * 60 + agoMin));
+    return renderToday();
+  }
+  if (t.dataset.agoMin !== undefined) {
+    agoMin = Math.max(0, Math.min(59, Number(t.value) || 0));
+    manualArriveVal = fmt(nowMin() - (agoHr * 60 + agoMin));
+    return renderToday();
+  }
   if (t.dataset.toggleStep) { const s = STEPS.find(x => x.id === t.dataset.toggleStep); if (s) s.on = t.checked; }
   else if (t.dataset.k) {
     if (t.type === 'time' && !t.value) return;
     S[t.dataset.k] = t.type === 'checkbox' ? t.checked : (t.type === 'number' ? Number(t.value) : t.value);
+    if (t.dataset.k === 'dest') S.destLoc.name = S.dest;
   }
   else if (t.dataset.step) { const s = STEPS.find(x => x.id === t.dataset.step); if (s) s[t.dataset.f] = t.type === 'number' ? Number(t.value) : t.value; }
   else if (t.dataset.route) { const r = ROUTES.find(x => x.id === t.dataset.route); if (r) r[t.dataset.f] = t.type === 'number' ? Number(t.value) : t.value; }
@@ -1270,6 +2194,15 @@ function handleFieldUpdate(e) {
 }
 document.addEventListener('change', handleFieldUpdate);
 document.addEventListener('input', e => {
+  if (e.target.id === 'manualArriveTime') { manualArriveVal = e.target.value; return; }
+  if (e.target.dataset.locInput) {
+    const which = e.target.dataset.locInput;
+    if (which === 'home') S.homeLoc.name = e.target.value;
+    else { S.destLoc.name = e.target.value; S.dest = e.target.value; }
+    saveAll();
+    scheduleAutocomplete(which, e.target.value);
+    return;
+  }
   if (tab === 'today' && wizStep === 0 && (e.target.type === 'time' || e.target.type === 'number')) handleFieldUpdate(e);
 });
 
@@ -1422,4 +2355,5 @@ setInterval(() => {
   if (tab === 'today' && SESSION && (SESSION.phase === 'prep' || SESSION.phase === 'rush') && !typing) renderToday();
 }, 1000);
 syncWakeLock();
+initCloudSync();
 render();
