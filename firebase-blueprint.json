@@ -1,0 +1,92 @@
+{
+  "entities": {
+    "UserState": {
+      "title": "Rush Buddy User State",
+      "description": "Per-user synced Rush Buddy settings, plans, steps, routes, time records, arrival logs, active session, and alarm state.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the document ID.",
+          "maxLength": 128
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Schema version for safe forward-compatible migrations.",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp of last cloud sync."
+        },
+        "clientUpdatedAt": {
+          "type": "number",
+          "description": "Client epoch milliseconds timestamp of last local modification.",
+          "minimum": 0
+        },
+        "settingsJson": {
+          "type": "string",
+          "description": "Serialized Rush Buddy settings object.",
+          "maxLength": 16000
+        },
+        "stepsJson": {
+          "type": "string",
+          "description": "Serialized preparation steps array.",
+          "maxLength": 32000
+        },
+        "routesJson": {
+          "type": "string",
+          "description": "Serialized multi-leg commute routes array.",
+          "maxLength": 32000
+        },
+        "plansJson": {
+          "type": "string",
+          "description": "Serialized saved preset plans array.",
+          "maxLength": 120000
+        },
+        "recordsJson": {
+          "type": "string",
+          "description": "Serialized step duration history records array.",
+          "maxLength": 200000
+        },
+        "logsJson": {
+          "type": "string",
+          "description": "Serialized arrival and lateness history logs array.",
+          "maxLength": 200000
+        },
+        "sessionJson": {
+          "type": "string",
+          "description": "Serialized active session object or null.",
+          "maxLength": 32000
+        },
+        "alarmJson": {
+          "type": "string",
+          "description": "Serialized web alarm state object.",
+          "maxLength": 4000
+        }
+      },
+      "required": [
+        "uid",
+        "schemaVersion",
+        "updatedAt",
+        "clientUpdatedAt",
+        "settingsJson",
+        "stepsJson",
+        "routesJson",
+        "plansJson",
+        "recordsJson",
+        "logsJson",
+        "sessionJson",
+        "alarmJson"
+      ]
+    }
+  },
+  "firestore": {
+    "/userStates/{userId}": {
+      "schema": "UserState",
+      "description": "Private per-user synced state document keyed by the authenticated user's UID."
+    }
+  }
+}

@@ -1,0 +1,100 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// Collection userStates (ID: {userId}, matching request.auth.uid) -> fields:
+//   uid: string (required, immutable, == userId, size 1..128)
+//   schemaVersion: int (required, 1..100)
+//   updatedAt: timestamp (required)
+//   clientUpdatedAt: number (required, >= 0)
+//   settingsJson: string (required, size <= 16000)
+//   stepsJson: string (required, size <= 32000)
+//   routesJson: string (required, size <= 32000)
+//   plansJson: string (required, size <= 120000)
+//   recordsJson: string (required, size <= 200000)
+//   logsJson: string (required, size <= 200000)
+//   sessionJson: string (required, size <= 32000)
+//   alarmJson: string (required, size <= 4000)
+//
+// Access Matrix:
+// Collection userStates ->
+//   get: owner only (request.auth.uid == userId)
+//   list: denied for all users (no collection enumeration)
+//   create: owner only (request.auth.uid == userId && data.uid == userId && isValidUserState)
+//   update: owner only (request.auth.uid == userId && isValidUserState && uid immutable)
+//   delete: owner only (request.auth.uid == userId)
+// All other paths -> denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidUserState(data) {
+      return data.keys().hasAll([
+          'uid',
+          'schemaVersion',
+          'updatedAt',
+          'clientUpdatedAt',
+          'settingsJson',
+          'stepsJson',
+          'routesJson',
+          'plansJson',
+          'recordsJson',
+          'logsJson',
+          'sessionJson',
+          'alarmJson'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'schemaVersion',
+          'updatedAt',
+          'clientUpdatedAt',
+          'settingsJson',
+          'stepsJson',
+          'routesJson',
+          'plansJson',
+          'recordsJson',
+          'logsJson',
+          'sessionJson',
+          'alarmJson'
+        ])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100
+        && data.updatedAt is timestamp
+        && data.clientUpdatedAt is number && data.clientUpdatedAt >= 0
+        && data.settingsJson is string && data.settingsJson.size() <= 16000
+        && data.stepsJson is string && data.stepsJson.size() <= 32000
+        && data.routesJson is string && data.routesJson.size() <= 32000
+        && data.plansJson is string && data.plansJson.size() <= 120000
+        && data.recordsJson is string && data.recordsJson.size() <= 200000
+        && data.logsJson is string && data.logsJson.size() <= 200000
+        && data.sessionJson is string && data.sessionJson.size() <= 32000
+        && data.alarmJson is string && data.alarmJson.size() <= 4000;
+    }
+
+    match /userStates/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidUserState(request.resource.data)
+        && request.resource.data.uid == userId;
+      allow update: if isOwner(userId)
+        && isValidUserState(request.resource.data)
+        && areImmutableFieldsUnchanged(['uid']);
+      allow delete: if isOwner(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -879,3 +879,254 @@ body.is-dragging {
   background: rgba(16, 185, 129, 0.16);
   color: #6EE7B7;
 }
+
+/* Per-Item & Per-Leg Countdown */
+.item-countdown-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+.item-countdown {
+  font-family: "Poppins", "Noto Sans TC", sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: 32px;
+  font-weight: 800;
+  line-height: 1.1;
+  color: var(--primary);
+}
+.item-countdown.ok { color: #6EE7B7; }
+.item-countdown.over { color: #FCA5A5; }
+.item-bar-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  margin-top: 8px;
+}
+.item-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--primary), #FBBF24);
+  transition: width 0.4s linear;
+}
+.item-bar-fill.over { background: linear-gradient(90deg, var(--danger), #F97316); }
+
+/* GPS Status & Location Picker */
+.gps-card {
+  border-color: rgba(99, 102, 241, 0.35);
+}
+.gps-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.gps-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  margin-right: 4px;
+}
+.gps-dot.on {
+  background: var(--ok);
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.8);
+}
+.gps-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+}
+.gps-metric {
+  background: rgba(11, 17, 32, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+.gps-metric-label {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+.gps-metric-val {
+  font-family: "Poppins", "Noto Sans TC", sans-serif;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+}
+.gps-alert {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  color: #FECACA;
+  font-size: 13px;
+}
+.loc-field {
+  position: relative;
+  margin-top: 8px;
+}
+.loc-input-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.loc-input-row input { flex: 1; }
+.loc-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #6EE7B7;
+  margin-top: 4px;
+}
+.loc-badge.unset { color: var(--muted); }
+.ac-list {
+  position: relative;
+  margin-top: 4px;
+  background: var(--card-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+  z-index: 25;
+}
+.ac-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ac-item:last-child { border-bottom: none; }
+.ac-item:hover, .ac-item:focus-visible { background: rgba(245, 158, 11, 0.14); }
+
+/* Manual Arrival Drawer */
+.manual-arrive-box {
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--card-elevated);
+  border: 1px solid var(--border-strong);
+}
+.manual-arrive-box .quick-chips { margin-top: 6px; margin-bottom: 8px; }
+.ago-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+.ago-row select {
+  min-height: 42px;
+  font-weight: 600;
+}
+.ago-preview {
+  font-size: 12px;
+  color: var(--primary);
+  margin-top: 6px;
+  font-weight: 600;
+}
+
+/* Cloud Sync Bar & Backup Controls */
+.cloud-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  background: rgba(19, 28, 49, 0.9);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.cloud-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  min-width: 0;
+  flex: 1;
+}
+.cloud-status strong {
+  color: var(--text);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cloud-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+.cloud-dot.synced {
+  background: var(--ok);
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
+}
+.cloud-dot.syncing {
+  background: var(--primary);
+}
+.cloud-dot.error {
+  background: var(--danger);
+}
+.cloud-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.cloud-bar .btn.small {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.cloud-fallback {
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: #FDE68A;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cloud-fallback a {
+  color: #FEF3C7;
+  font-weight: 700;
+  text-decoration: underline;
+}
+.backup-textarea {
+  width: 100%;
+  min-height: 88px;
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  resize: vertical;
+}
+
