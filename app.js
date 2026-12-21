@@ -1825,8 +1825,8 @@ function viewRush() {
     eta = arrivalFromLeg(activeRoute, SESSION.legIdx, now, false, 0, SESSION.extraWait).arr;
   }
 
-  // B 計劃自動切換（第 1 程行路時如果趕唔切主路線）
-  if (SESSION.legIdx === 0 && leg.type === 'walk' && SESSION.switches < 2 && (status === 'r' || eta > arriveT + tolerance())) {
+  // B 計劃自動切換（第 1 程行路時如果趕唔切主路線；手動鎖定路線後唔再自動切走）
+  if (!SESSION.routeLocked && SESSION.legIdx === 0 && leg.type === 'walk' && SESSION.switches < 2 && (status === 'r' || eta > arriveT + tolerance())) {
     let alt = null;
     for (const o of ROUTES) {
       if (o.id === rt.id) continue;
@@ -1837,7 +1837,7 @@ function viewRush() {
     if (alt && alt.a + 3 < eta) {
       SESSION.switches++; SESSION.routeId = alt.o.id; SESSION.rushLegs = clone(alt.o.legs || []); SESSION.legIdx = 0; SESSION.legStart = now; SESSION.minDep = 0; SESSION.lastStatus = '';
       SESSION.sub = (alt.o.legs[0] && alt.o.legs[0].type === 'walk') ? 'walking' : 'waiting';
-      SESSION.banner = `轉 B 計劃：${alt.o.name}（${routeSummaryText(alt.o)}），預計 ${fmt(alt.a)} 到`;
+      SESSION.banner = `轉 B 計劃：${alt.o.name}（${routeSummaryText(alt.o)}），預計 ${fmt(alt.a)} 到（可隨時喺下面手動轉返）`;
       speak(SESSION.banner); LS.set('session', SESSION);
       return viewRush();
     }
@@ -1847,6 +1847,13 @@ function viewRush() {
   const lateBy = eta - arriveT;
   const etaColor = !isFinite(eta) || lateBy > tolerance() ? 'r' : lateBy > 0 ? 'y' : 'g';
   const chain = legs.map((l, i) => `<span class="leg-chip ${i < SESSION.legIdx ? 'done' : i === SESSION.legIdx ? 'active' : ''}">${i + 1}. ${esc(l.name)}</span>`).join('<span>→</span>');
+  const routeSwitchHtml = ROUTES.length > 1 ? `<div class="route-switch-bar" role="group" aria-label="手動切換路線">
+    ${ROUTES.map((r, i) => {
+      const rArr = arrival(r, now).arr;
+      const isCur = r.id === rt.id;
+      return `<button type="button" class="route-pill ${isCur ? 'active' : ''}" data-switch-route="${esc(r.id)}">路線 ${i + 1} · ${esc(r.name)} <span class="route-pill-eta">${isFinite(rArr) ? fmt(rArr) : '冇車'}</span></button>`;
+    }).join('')}
+  </div>` : '';
   const canBackRush = Boolean((SESSION.rushHistory && SESSION.rushHistory.length) || SESSION.prepBeforeLeave);
   const backLabel = (SESSION.rushHistory && SESSION.rushHistory.length) ? '返回上一程' : '返回準備模式';
   const legOver = legRemSec != null && legRemSec < 0;
@@ -1877,10 +1884,11 @@ function viewRush() {
   ${gpsCompactCardHtml()}
   <div class="card">
     <div class="row" style="border-bottom:none;padding:0 0 6px">
-      <h3 style="margin:0">${ICO.route} ${esc(rt.name)}（第 ${SESSION.legIdx + 1}/${legs.length} 程）</h3>
+      <h3 style="margin:0">${ICO.route} ${esc(rt.name)}（第 ${SESSION.legIdx + 1}/${legs.length} 程）${SESSION.routeLocked ? ' · 手動鎖定' : ''}</h3>
       ${wakeLock ? '<span class="wake-pill">螢幕常亮</span>' : ''}
     </div>
     <div class="leg-chain">${chain}</div>
+    ${routeSwitchHtml}
   </div>
   <div class="card ${status}${status === 'o' || status === 'r' ? ' blink' : ''}">
     <h3>${esc(leg.name)}${subInfo ? ' · ' + esc(subInfo) : ''}</h3>
