@@ -737,7 +737,7 @@ function finishStep(skip, agoMinutes = 0) {
     const P = replan(now, rem, null);
     if (P && stepTime(rem[0], P.level) === 0) { SESSION.skipped.push(rem[0].id); SESSION.idx++; } else break;
   }
-  SESSION.stepStart = Math.max(SESSION.stepStart, finishAt);
+  SESSION.stepStart = finishAt;
   prepForgotOpen = false;
   if (offset > 0) {
     SESSION.banner = `已補填「${cur.name}」於 ${fmtAgoLabel(offset)}（${fmt(finishAt)}）完成`;
@@ -905,7 +905,7 @@ function rushAction(a, agoMinutes = 0) {
     const legEl = Math.max(0, actAt - SESSION.legStart);
     SESSION.legLogs.push({ name: leg.name, min: legEl });
     if (SESSION.legIdx + 1 >= legs.length) return arrive(offset > 0 ? actAt : null);
-    SESSION.legIdx++; SESSION.legStart = Math.max(SESSION.legStart, actAt); SESSION.minDep = 0; SESSION.extraWait = 0; SESSION.lastStatus = '';
+    SESSION.legIdx++; SESSION.legStart = actAt; SESSION.minDep = 0; SESSION.extraWait = 0; SESSION.lastStatus = '';
     SESSION.sub = legs[SESSION.legIdx].type === 'walk' ? 'walking' : 'waiting';
     if (offset > 0) {
       SESSION.banner = `已補填「${leg.name}」於 ${fmtAgoLabel(offset)}（${fmt(actAt)}）完成`;
@@ -916,7 +916,7 @@ function rushAction(a, agoMinutes = 0) {
   if (a === 'board') {
     pushRushHistory();
     SESSION.totalWait = (SESSION.totalWait || 0) + Math.max(0, actAt - SESSION.legStart);
-    SESSION.sub = 'riding'; SESSION.boardAt = Math.max(SESSION.legStart, actAt);
+    SESSION.sub = 'riding'; SESSION.boardAt = actAt;
     if (offset > 0) {
       SESSION.banner = `已補填於 ${fmtAgoLabel(offset)}（${fmt(actAt)}）上車`;
       toast(`已補填 ${fmtAgoLabel(offset)} 上車 ✓`);
