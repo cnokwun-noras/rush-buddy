@@ -122,6 +122,30 @@ const LINES = {
   leave: ['遲咗 {m} 分鐘出門，下次早一分鐘就舒服好多', '出門遲咗 {m} 分鐘，對鞋唔會自己著㗎', '遲 {m} 分鐘出門，架車唔等人，佢準時走咗喇 👋', '遲 {m} 分鐘先出門，你以為公司等你開工？'],
   bus: ['今日等車等得耐，辛苦晒', '上唔到車？早啲到站咪得囉', '人哋迫得上你迫唔上，係咪要練下肌肉？', '上唔到車都怪得自己，你一早就應該出咗門'],
   ontime: ['準時到達 🎉 做得好！', '準時？太陽打西邊出 ☀️', '準時到？我要截圖做紀念 📸', '竟然準時，係咪有人幫你起身？'],
+  ontimeImproved: [
+    '準時到達 🎉 仲{ref}早咗 {imp} 分鐘，進步神速！',
+    '準時仲要{ref}早咗 {imp} 分鐘？太陽真係打西邊出 ☀️',
+    '{ref}快咗 {imp} 分鐘仲準時到，我要截圖裱起佢 📸',
+    '準時仲{ref}進步咗 {imp} 分鐘？唔鬧你，反而想問你係咪俾外星人換咗腦 👽',
+  ],
+  nearOntime: [
+    '差 {t} 就準時，算你好叻啦 😌 唔鬧你，聽日早少少就滿分！',
+    '只係遲 {t}？勉強當你準時啦 😏 唔鬧住，係咪好驚訝我咁溫柔？',
+    '差 {t} 就準時，今日免你一死 😏 睇嚟你有偷偷地練過喎！',
+    '竟然只係遲 {t}？唔鬧你喇，驚讚多兩句你聽日又飄 😏',
+  ],
+  nearOntimeImproved: [
+    '只係遲 {t}，仲{ref}進步咗 {imp} 分鐘 👏 唔鬧你，繼續保持！',
+    '差 {t} 就準時，仲{ref}快咗 {imp} 分鐘 😏 唔鬧你啦，終於肯進步！',
+    '遲 {t} 但{ref}進步咗 {imp} 分鐘？今日收起把口唔鬧你，睇你下鋪點 😏',
+    '{ref}快咗 {imp} 分鐘，只係爭 {t} 就準時！唔鬧住，太陽真係就快打西邊出 ☀️',
+  ],
+  improvedLate: [
+    '雖然仲遲 {m} 分鐘，但{ref}已經進步咗 {imp} 分鐘 👏 唔鬧你，慢慢嚟！',
+    '仲遲 {m} 分鐘，不過{ref}快咗 {imp} 分鐘 😏 算你有心，今次唔鬧住！',
+    '遲 {m} 分鐘本嚟想鬧你，但見你{ref}進步咗 {imp} 分鐘，放你一馬啦 😏',
+    '居然{ref}快咗 {imp} 分鐘？雖然仲遲 {m} 分鐘，今日特赦唔鬧你，聽日再減多啲 😏',
+  ],
 };
 const EXTERNAL_LINE = '今日真係唔關你事，交通太慘 🫂';
 
@@ -969,10 +993,48 @@ function updateDoneArrivalTime(newArrMin) {
   saveAll(); render();
   toast(`已更新到達時間為 ${fmt(newArrMin)} ✓`);
 }
+function comparePrevProgress(log) {
+  const idx = LOGS.indexOf(log);
+  const prevLogs = idx >= 0 ? LOGS.slice(0, idx) : LOGS.filter(x => x !== log);
+  if (!prevLogs.length) return { hasPrev: false, improvedMin: 0, refLabel: '', summary: '' };
+  const prev = prevLogs[prevLogs.length - 1];
+  const avgPrev = avg(prevLogs.map(x => Number(x.late || 0)));
+  const dPrev = Number(prev.late || 0) - Number(log.late || 0);
+  const dAvg = avgPrev - Number(log.late || 0);
+  const usePrev = dPrev >= dAvg;
+  const bestDiff = usePrev ? dPrev : dAvg;
+  const refLabel = usePrev ? '比上次' : '比之前平均';
+  const improvedMin = bestDiff >= 0.8 ? Math.max(1, Math.round(bestDiff)) : 0;
+  let summary = '';
+  if (improvedMin > 0) {
+    const prevTxt = prev.late <= 0 ? `早 ${Math.round(-prev.late)} 分` : `遲 ${Math.round(prev.late)} 分`;
+    const avgTxt = avgPrev <= 0 ? `早 ${Math.round(-avgPrev)} 分` : `遲 ${Math.round(avgPrev)} 分`;
+    summary = usePrev
+      ? `📈 比上次進步咗 ${improvedMin} 分鐘（上次 ${prevTxt}）`
+      : `📈 比之前平均快咗 ${improvedMin} 分鐘（過去平均 ${avgTxt}）`;
+  } else if (dPrev <= -1) {
+    summary = `比上次慢咗 ${Math.round(-dPrev)} 分鐘`;
+  } else {
+    summary = '同上次紀錄差唔多';
+  }
+  return { hasPrev: true, improvedMin, refLabel, summary };
+}
 function resultMsg(log) {
-  if (log.late <= 0) return line('ontime');
-  if (log.ok) return `遲咗 ${Math.round(log.late)} 分鐘，但喺你嘅容忍範圍內 😌`;
+  const prog = comparePrevProgress(log);
+  const nearOntime = log.late > 0 && (log.ok || log.late <= 5);
+  if (log.late <= 0) {
+    if (prog.improvedMin >= 1) return line('ontimeImproved', { ref: prog.refLabel, imp: prog.improvedMin });
+    return line('ontime');
+  }
+  if (nearOntime) {
+    const tStr = fmtSec(log.late * 60);
+    if (prog.improvedMin >= 1) return line('nearOntimeImproved', { t: tStr, ref: prog.refLabel, imp: prog.improvedMin });
+    return line('nearOntime', { t: tStr });
+  }
   if (log.ext) return EXTERNAL_LINE;
+  if (prog.improvedMin >= 2) {
+    return line('improvedLate', { m: Math.max(1, Math.round(log.late)), ref: prog.refLabel, imp: prog.improvedMin });
+  }
   const c = log.cause; if (!c) return line('wake', {}, 0);
   return line(c.k, { s: c.s || '', m: Math.max(1, Math.round(c.m)) });
 }
@@ -1917,13 +1979,16 @@ function viewRush() {
 function viewDone() {
   const log = LOGS[SESSION.logIdx]; if (!log) return '';
   const late = log.late;
-  const color = late <= 0 ? 'g' : log.ok ? 'y' : 'r';
+  const nearOntime = late > 0 && (log.ok || late <= 5);
+  const prog = comparePrevProgress(log);
+  const color = late <= 0 ? 'g' : (nearOntime || prog.improvedMin >= 2) ? 'y' : 'r';
   return `
-  <div class="card ${color}"><h3>${esc(S.dest)} · 目標 ${esc(log.target)}</h3>
+  <div class="card ${color}"><h3>${esc(S.dest)} · 目標 ${esc(log.target)}${nearOntime ? ' · 差少少準時 😏' : ''}</h3>
     <div class="huge">${late <= 0 ? '準時 ✅' : `遲 ${fmtSec(late * 60)}`}</div>
     <div>實際 ${fmt(log.arr)} 到 · ${esc(log.route)}${log.missed ? ` · 上唔到車 ${log.missed} 次` : ''}${log.autoGps ? ' · 📍 GPS 自動記錄' : ''}${log.manualArr ? ' · ✏️ 手動調整' : ''}</div></div>
   <div class="card"><div class="big" style="font-size:22px">${esc(resultMsg(log))}</div>
-    ${log.cause && !log.ok ? `<div class="small-note">主要原因：${{ wake: '😴 遲起身', step: '🧴 ' + esc(log.cause.s || '') + ' 超時', leave: '🚪 遲出門', bus: '🚌 等車 / 上唔到車' }[log.cause.k]}（${Math.round(log.cause.m)} 分鐘）</div>` : ''}</div>
+    ${prog.summary ? `<div class="small-note" style="color:var(--primary);font-weight:600">${esc(prog.summary)}</div>` : ''}
+    ${log.cause && !log.ok && !nearOntime ? `<div class="small-note">主要原因：${{ wake: '😴 遲起身', step: '🧴 ' + esc(log.cause.s || '') + ' 超時', leave: '🚪 遲出門', bus: '🚌 等車 / 上唔到車' }[log.cause.k]}（${Math.round(log.cause.m)} 分鐘）</div>` : ''}</div>
   <div class="card">
     <h3>${ICO.edit} 忘記咗即時撳到達？可揀幾耐前完成或改時間</h3>
     ${agoDropdownHtml(nowMin())}
