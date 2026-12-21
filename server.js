@@ -243,9 +243,10 @@ const server = http.createServer((req, res) => {
 
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    const noCache = ext === '.html' || ext === '.js' || ext === '.css';
     res.writeHead(200, {
       'Content-Type': contentType,
-      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
+      'Cache-Control': noCache ? 'no-cache, no-store, must-revalidate' : 'public, max-age=300',
     });
     fs.createReadStream(filePath).pipe(res);
   });

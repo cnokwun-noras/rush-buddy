@@ -139,7 +139,8 @@ function migrateRoutes(arr) {
 }
 
 /* ---------- 狀態與版本遷移 ---------- */
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
+const MIN_VALID_STEP_RECORD_MIN = 0.5;
 const clone = x => JSON.parse(JSON.stringify(x));
 function normalizeSettings(raw) {
   const merged = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
@@ -168,11 +169,15 @@ function normalizePlans(rawPlans, fallbackSettings, fallbackSteps, fallbackRoute
     steps: clone(fallbackSteps), routes: clone(fallbackRoutes),
   }];
 }
+function cleanRecords(arr) {
+  return (Array.isArray(arr) ? arr : []).filter(
+    r => r && r.d && r.name && Number.isFinite(Number(r.min)) && Number(r.min) >= MIN_VALID_STEP_RECORD_MIN
+  );
+}
 function mergeRecords(a, b) {
   const seen = new Set();
   const out = [];
-  for (const r of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
-    if (!r || !r.d || !r.name) continue;
+  for (const r of [...cleanRecords(a), ...cleanRecords(b)]) {
     const key = `${r.d}|${r.stepId || ''}|${r.name}|${Math.round(Number(r.min || 0) * 10)}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -199,7 +204,9 @@ if (!Array.isArray(STEPS) || !STEPS.length) STEPS = clone(DEFAULT_STEPS);
 let ROUTES = migrateRoutes(LS.get('routes', DEFAULT_ROUTES));
 let PLANS = normalizePlans(LS.get('plans', null), S, STEPS, ROUTES);
 if (!PLANS.some(x => x.id === S.activePlanId)) S.activePlanId = PLANS[0].id;
-let RECORDS = Array.isArray(LS.get('records', [])) ? LS.get('records', []) : [];
+const RAW_LOCAL_RECORDS = Array.isArray(LS.get('records', [])) ? LS.get('records', []) : [];
+let RECORDS = cleanRecords(RAW_LOCAL_RECORDS);
+if (RECORDS.length !== RAW_LOCAL_RECORDS.length) LS.set('records', RECORDS);
 let LOGS = Array.isArray(LS.get('logs', [])) ? LS.get('logs', []) : [];
 let SESSION = LS.get('session', null);
 let ALARM = LS.get('alarm', { on: false, fired: '', snoozeUntil: 0 });
@@ -315,9 +322,15 @@ function handleCloudSnapshot(docData, isInitial) {
 
   if (!hasMeaningfulLocalData() || cloudTs >= LOCAL_UPDATED_AT) {
     const prevCount = RECORDS.length + LOGS.length;
+    const cloudHadBogus = Array.isArray(parsed.records) && cleanRecords(parsed.records).length !== parsed.records.length;
     applyIncomingState(parsed, { mergeHistory: true });
-    // 如果合併後本機有額外舊紀錄，回寫返去雲端
-    if (RECORDS.length + LOGS.length > (parsed.records.length + parsed.logs.length)) {
+    // 如果合併後本機有額外舊紀錄、清理咗無效紀錄或版本升級，回寫返去雲端
+    if (
+      cloudHadBogus ||
+      parsed.schemaVersion < SCHEMA_VERSION ||
+      RECORDS.length + LOGS.length > (parsed.records.length + parsed.logs.length)
+    ) {
+      writeLocalOnly(Date.now());
       scheduleCloudSave(true);
     }
     render();
@@ -541,7 +554,7 @@ function speak(t) {
 
 /* ---------- 計算引擎（支援混合多程交通） ---------- */
 function stepBase(step) {
-  const recs = RECORDS.filter(r => r.stepId === step.id).map(r => r.min).sort((a, b) => a - b);
+  const recs = RECORDS.filter(r => r.stepId === step.id && Number(r.min) >= MIN_VALID_STEP_RECORD_MIN).map(r => Number(r.min)).sort((a, b) => a - b);
   const n = recs.length; let min, conf, note = '';
   if (n === 0) {
     let est = Number(step.est) || 1; const pop = POP_DEFAULT[step.name];
@@ -550,6 +563,7 @@ function stepBase(step) {
   } else if (n < 5) { min = avg(recs) * 1.1; conf = `🟡 初步(${n})`; }
   else { min = recs[Math.min(n - 1, Math.ceil(imp().pct * n) - 1)]; conf = n >= 30 ? `🔵 好準(${n})` : `🟢 準確(${n})`; }
   if (new Date().getDay() === 1) min *= 1.05;
+  min = Math.max(1, min);
   return { min, conf, note, n, ratio: n ? avg(recs) / (Number(step.est) || 1) : null };
 }
 function stepTime(step, level) {
@@ -709,17 +723,21 @@ function finishStep(skip, agoMinutes = 0) {
     banner: SESSION.banner || '',
   });
   const prevPaused = (SESSION.paused && SESSION.paused[cur.id]) || 0;
-  const el = Math.max(0.2, prevPaused + (finishAt - SESSION.stepStart));
+  const el = prevPaused + (finishAt - SESSION.stepStart);
   if (SESSION.paused) delete SESSION.paused[cur.id];
-  if (!skip && el > 0.15) { SESSION.actual[cur.id] = el; RECORDS.push({ d: today(), stepId: cur.id, name: cur.name, min: el }); }
-  else SESSION.skipped.push(cur.id);
+  if (!skip && el >= MIN_VALID_STEP_RECORD_MIN) {
+    SESSION.actual[cur.id] = el;
+    RECORDS.push({ d: today(), stepId: cur.id, name: cur.name, min: el });
+  } else if (skip) {
+    SESSION.skipped.push(cur.id);
+  }
   SESSION.idx++;
   while (SESSION.idx < SESSION.order.length) {
     const rem = remSteps(); if (!rem.length) break;
     const P = replan(now, rem, null);
     if (P && stepTime(rem[0], P.level) === 0) { SESSION.skipped.push(rem[0].id); SESSION.idx++; } else break;
   }
-  SESSION.stepStart = finishAt;
+  SESSION.stepStart = Math.max(SESSION.stepStart, finishAt);
   prepForgotOpen = false;
   if (offset > 0) {
     SESSION.banner = `已補填「${cur.name}」於 ${fmtAgoLabel(offset)}（${fmt(finishAt)}）完成`;
@@ -759,7 +777,7 @@ function leaveHome(opts = {}) {
   Object.assign(SESSION, {
     phase: 'rush', leftAt: now, routeId: rt.id, legIdx: 0, legStart: now, rushLegs: clone(rt.legs || []),
     sub: (rt.legs[0] && rt.legs[0].type === 'walk') ? 'walking' : 'waiting',
-    minDep: 0, extraWait: 0, missed: 0, totalWait: 0, switches: 0, lastStatus: '',
+    minDep: 0, extraWait: 0, missed: 0, totalWait: 0, switches: 0, routeLocked: false, lastStatus: '',
     banner: opts.autoGps ? '📍 GPS 偵測到你已離開出發地，自動進入趕路模式！（如誤判可按「返回準備模式」）' : '',
     legLogs: [], rushHistory: [], prepBeforeLeave,
     gpsLeftTriggered: !!opts.autoGps || !!SESSION.gpsLeftTriggered,
@@ -789,6 +807,7 @@ function pushRushHistory() {
   SESSION.rushHistory = SESSION.rushHistory || [];
   SESSION.rushHistory.push({
     routeId: SESSION.routeId,
+    routeLocked: !!SESSION.routeLocked,
     legIdx: SESSION.legIdx,
     legStart: SESSION.legStart,
     sub: SESSION.sub,
@@ -802,12 +821,41 @@ function pushRushHistory() {
     banner: SESSION.banner || '',
   });
 }
+function switchRushRoute(routeId) {
+  if (!SESSION || SESSION.phase !== 'rush') return;
+  const idx = ROUTES.findIndex(r => r.id === routeId);
+  if (idx < 0) return;
+  const rt = ROUTES[idx];
+  if (SESSION.routeId === rt.id) {
+    SESSION.routeLocked = true;
+    saveAll(); render();
+    return;
+  }
+  const now = nowMin();
+  pushRushHistory();
+  Object.assign(SESSION, {
+    routeId: rt.id,
+    routeLocked: true,
+    rushLegs: clone(rt.legs || []),
+    legIdx: 0,
+    legStart: now,
+    sub: (rt.legs[0] && rt.legs[0].type === 'walk') ? 'walking' : 'waiting',
+    minDep: 0,
+    extraWait: 0,
+    lastStatus: '',
+    banner: `已手動切換至路線 ${idx + 1}「${rt.name}」（已鎖定，唔會自動切走）`,
+  });
+  manualArriveOpen = false;
+  saveAll(); render();
+  toast(`已切換至路線 ${idx + 1}：${rt.name} ✓`);
+}
 function prevRushLeg() {
   if (!SESSION || SESSION.phase !== 'rush') return;
   if (SESSION.rushHistory && SESSION.rushHistory.length) {
     const snap = SESSION.rushHistory.pop();
     Object.assign(SESSION, {
       routeId: snap.routeId,
+      routeLocked: !!snap.routeLocked,
       legIdx: snap.legIdx,
       legStart: snap.legStart,
       sub: snap.sub,
@@ -854,9 +902,10 @@ function rushAction(a, agoMinutes = 0) {
   if (a === 'nextLeg') {
     pushRushHistory();
     SESSION.legLogs = SESSION.legLogs || [];
-    SESSION.legLogs.push({ name: leg.name, min: Math.max(0.2, actAt - SESSION.legStart) });
+    const legEl = Math.max(0, actAt - SESSION.legStart);
+    SESSION.legLogs.push({ name: leg.name, min: legEl });
     if (SESSION.legIdx + 1 >= legs.length) return arrive(offset > 0 ? actAt : null);
-    SESSION.legIdx++; SESSION.legStart = actAt; SESSION.minDep = 0; SESSION.extraWait = 0; SESSION.lastStatus = '';
+    SESSION.legIdx++; SESSION.legStart = Math.max(SESSION.legStart, actAt); SESSION.minDep = 0; SESSION.extraWait = 0; SESSION.lastStatus = '';
     SESSION.sub = legs[SESSION.legIdx].type === 'walk' ? 'walking' : 'waiting';
     if (offset > 0) {
       SESSION.banner = `已補填「${leg.name}」於 ${fmtAgoLabel(offset)}（${fmt(actAt)}）完成`;
@@ -867,7 +916,7 @@ function rushAction(a, agoMinutes = 0) {
   if (a === 'board') {
     pushRushHistory();
     SESSION.totalWait = (SESSION.totalWait || 0) + Math.max(0, actAt - SESSION.legStart);
-    SESSION.sub = 'riding'; SESSION.boardAt = actAt;
+    SESSION.sub = 'riding'; SESSION.boardAt = Math.max(SESSION.legStart, actAt);
     if (offset > 0) {
       SESSION.banner = `已補填於 ${fmtAgoLabel(offset)}（${fmt(actAt)}）上車`;
       toast(`已補填 ${fmtAgoLabel(offset)} 上車 ✓`);
@@ -1998,9 +2047,10 @@ document.querySelector('nav').addEventListener('click', e => {
   if (b) { tab = b.dataset.tab; render(); }
 });
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-act],[data-wiz],[data-preset],[data-set-imp],[data-set-snooze],[data-load-plan],[data-quick-add],[data-insert-prep],[data-step-delta],[data-move-step],[data-del-step],[data-del-route],[data-up-route],[data-add-leg],[data-del-leg],[data-gps-set],[data-pick-place],[data-manual-offset],[data-done-offset]');
+  const t = e.target.closest('[data-act],[data-wiz],[data-preset],[data-set-imp],[data-set-snooze],[data-load-plan],[data-quick-add],[data-insert-prep],[data-step-delta],[data-move-step],[data-del-step],[data-del-route],[data-up-route],[data-add-leg],[data-del-leg],[data-gps-set],[data-pick-place],[data-manual-offset],[data-done-offset],[data-switch-route]');
   if (!t) return;
   unlockAudio();
+  if (t.dataset.switchRoute) return switchRushRoute(t.dataset.switchRoute);
   if (t.dataset.gpsSet) return setLocFromCurrentGps(t.dataset.gpsSet);
   if (t.dataset.pickPlace) {
     const [which, placeId] = t.dataset.pickPlace.split('|');

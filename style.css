@@ -1130,3 +1130,43 @@ body.is-dragging {
   resize: vertical;
 }
 
+/* Rush Mode Manual Route Switcher */
+.route-switch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.route-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(11, 17, 32, 0.55);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 160ms var(--ease), background 160ms var(--ease), color 160ms var(--ease);
+}
+.route-pill:hover {
+  color: var(--text);
+  border-color: rgba(245, 158, 11, 0.5);
+}
+.route-pill.active {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: var(--primary);
+  color: #FDE68A;
+}
+.route-pill-eta {
+  font-size: 11px;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
