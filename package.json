@@ -1,0 +1,19 @@
+{
+  "name": "rush-buddy",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Rush Buddy static web app server for Cloud Run",
+  "scripts": {
+    "build": "esbuild src/firebase-client.js --bundle --format=iife --global-name=RushCloud --minify --outfile=firebase-client.js",
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "firebase": "^11.10.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}
